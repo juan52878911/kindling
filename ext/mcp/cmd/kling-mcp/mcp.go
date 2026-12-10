@@ -632,6 +632,7 @@ func mcpHealth(args []string) error {
 	type objetivo struct {
 		nombre string
 		egress string
+		mcp    bool
 	}
 	snaps, err := c.Snapshots(ctx)
 	if err != nil {
@@ -653,12 +654,12 @@ func mcpHealth(args []string) error {
 			}
 			continue
 		}
-		targets = append(targets, objetivo{nombre: n, egress: s.Egress})
+		targets = append(targets, objetivo{nombre: n, egress: s.Egress, mcp: esServicioMCP(s)})
 	}
 	if fs.NArg() >= 1 && len(targets) == 0 {
 		// Un nombre que no corresponde a ningun snapshot: se sondea igual, para
 		// que el error lo de la sonda y diga que no existe.
-		targets = append(targets, objetivo{nombre: fs.Arg(0)})
+		targets = append(targets, objetivo{nombre: fs.Arg(0), mcp: true})
 	}
 	if len(targets) == 0 {
 		fmt.Println("No services to probe. Import one:  kling mcp import <name> -image <image>")
@@ -669,7 +670,7 @@ func mcpHealth(args []string) error {
 	var enfermos, sinGrabar int
 	for _, t := range targets {
 		svc := t.nombre
-		probeErr := probeHealth(ctx, c, svc, *wait, *profundo, t.egress)
+		probeErr := probeHealth(ctx, c, svc, *wait, *profundo, t.egress, t.mcp)
 		// El veredicto de la sonda se cuenta y se dice SIEMPRE, se pueda grabar
 		// o no: antes un fallo al grabar hacía `continue` antes de contar al
 		// enfermo, y un servicio que no arrancaba salía con código 0.
@@ -705,19 +706,26 @@ func mcpHealth(args []string) error {
 
 // probeHealth arranca una instancia efímera del snapshot, le pide tools/list y la
 // destruye. Devuelve nil si el servicio contestó. Es el mismo ciclo que hace el
-// gateway en modo efímero, expresado con las utilidades del CLI.
-func probeHealth(ctx context.Context, c *api.Client, service string, wait time.Duration, profundo bool, egress string) error {
+// gateway en modo efímero, expresado con las utilidades del CLI. Con
+// servidorMCP false (un dorado que no es un servicio MCP) basta con que
+// arranque: es lo único que un reinicio del host (TSC) le puede romper, y
+// esperar un puerto MCP que nunca abre lo marcaba enfermo en cada vuelta.
+func probeHealth(ctx context.Context, c *api.Client, service string, wait time.Duration, profundo bool, egress string, servidorMCP bool) error {
 	mc, err := c.Run(ctx, api.RunRequest{
 		From: service, Name: service + "-health",
 		Labels: map[string]string{api.LabelService: service, "health": "true"},
 		// Red de seguridad: si el CLI muriera antes de destruirla, el daemon la
-		// congela sola en vez de dejarla corriendo para siempre.
-		TTLSeconds: 120,
+		// borra sola. Congelarla guardaba para siempre su copia del disco (2,9 GB
+		// del dorado de un trabajador en un host sin reflink).
+		TTLSeconds: 120, OnTTL: "remove",
 	})
 	if err != nil {
 		return fmt.Errorf("didn't start (%w)", err)
 	}
 	defer func() { _ = c.Remove(context.WithoutCancel(ctx), mc.ID) }()
+	if !servidorMCP {
+		return nil
+	}
 
 	if err := waitGuest(ctx, c, mc.ID, wait); err != nil {
 		return fmt.Errorf("didn't open the MCP port (%w)", err)
