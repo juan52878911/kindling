@@ -3060,6 +3060,8 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	}
 
 	c := fc.New(sock)
+	traza := trazaFreezeNueva(mc.Name)
+	defer traza.fin()
 
 	// El vaciado va ANTES de pausar, y no dentro de kill() como en los demás
 	// caminos. Un invitado pausado no atiende HTTP: la petición se comía su
@@ -3068,6 +3070,7 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	// desaparecen sin dejar rastro. Con el overlay también: un stop de la
 	// congelada tira mem.file, y kling start arranca sobre el overlay solo.
 	m.flushVolume(mc, true)
+	traza.paso("flush")
 
 	// Las carpetas vivas se desconectan ANTES de pausar: la conexión muere con
 	// el VMM, y si no se cortara aquí el daemon no se enteraría hasta que
@@ -3086,6 +3089,7 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	// con el invitado en marcha, porque tras restaurar un invitado sin nadie en
 	// el puerto puede tardar segundos en contestar (ver resyncSinAgenteTTL).
 	sinAgente := m.sinAgenteAlCongelar(ctx, mc.ID)
+	traza.paso("shares+sin-agente")
 
 	// Con el invitado aún en marcha: que suelte lo que no usa, y el volcado
 	// lleve solo lo que está en uso (apreton_volcado.go).
@@ -3095,6 +3099,7 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	if !enDiff {
 		apretado = apretarAntesDeVolcar(ctx, c, mc)
 	}
+	traza.paso("apretar")
 
 	// Desde aquí, lo que haya en disco deja de valer hasta el sello final: si el
 	// daemon muere a mitad del volcado, reconcile y Thaw lo sabrán (volcado.go).
@@ -3169,6 +3174,7 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 		return nil, err
 	}
 	elapsed := time.Since(start).Milliseconds()
+	traza.paso("pausa+volcado")
 
 	if jailed {
 		// Recuperar el volcado del chroot al dir del host: es donde Thaw y
@@ -3229,6 +3235,7 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	// vivo, el volcado vale igual —la VM llevaba pausada desde antes—, pero
 	// ese VMM es de este freeze: se apunta para que Thaw no lo tome por uno
 	// suyo y lo readopte (vmmDeCongelado).
+	traza.paso("jail+diff")
 	if pidViejo := mc.PID; !m.killPaused(mc.ID) && pidViejo > 0 {
 		m.apuntarVMMDeCongelado(mc.ID, pidViejo)
 	}
@@ -3249,6 +3256,7 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	// la desmonta si la máquina pasa mucho tiempo congelada. El cgroup no hace
 	// nada sin proceso; Thaw lo recrea.
 	m.releaseCPU(mc.ID)
+	traza.paso("matar-vmm")
 
 	// Firecracker vuelca la memoria entera, pero en una microVM recién arrancada
 	// la mayor parte son páginas a cero. Perforarlas deja el fichero disperso: el
@@ -3275,6 +3283,7 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	// thaw termine antes de que el invitado despierte (medido: 19 ms de resync
 	// con la caché fría frente a 5 ms con ella caliente). Esto va en el
 	// congelado, que corre en segundo plano, y no en el despertar.
+	traza.paso("huecos")
 	if allocatedBytes(memPath) > cacheTibiaMaxBytes {
 		dropCache(memPath)
 	} else {
@@ -3287,6 +3296,7 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	// sacarlos de la jaula y perforarlos): es lo que dice que este volcado vale.
 	// Con el kernel instalado (K2): el Thaw lo compara, igual que runFrom con
 	// el de un dorado. Sin él (no se pudo hashear), el sello vale igual.
+	traza.paso("precarga")
 	kernelSHA, kerr := m.kernelHash()
 	if kerr != nil {
 		log.Printf("warning: %s: could not hash the kernel for the seal: %v", mc.Name, kerr)
@@ -3303,12 +3313,14 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	// Y el VMM ya está muerto: no hay a qué volver. La máquina queda failed,
 	// con el error y su disco (se puede arrancar de nuevo), y sin el volcado
 	// que nadie va a cargar.
+	traza.paso("hash-kernel")
 	serr := sincronizarVolcado(snapPath, memPath, m.overlayParaLeer(mc.ID))
 	if serr != nil {
 		serr = fmt.Errorf("syncing the frozen state to disk: %w", serr)
 	} else if serr = sellarVolcado(dir, kernelSHA, m.vmmDe(mc), base, sinAgente); serr != nil {
 		serr = fmt.Errorf("sealing the frozen state: %w", serr)
 	}
+	traza.paso("sync+sello")
 	if serr != nil {
 		// Como tras un diff fallido: el acumulado y su base tampoco valen ya.
 		m.borrarVolcado(mc.ID)
