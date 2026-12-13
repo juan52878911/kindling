@@ -46,7 +46,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: true
           cache-dependency-path: ${{ matrix.dir }}/go.mod
       - name: make test
@@ -78,7 +78,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
       - name: claves de release (firmar check)
         env:
@@ -143,7 +143,7 @@ jobs:
         with:
           # La toolchain con la que se compila lo publicado, no el mínimo de los
           # go.mod (go 1.24): la stdlib va dentro del binario y sus CVE con ella.
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           # Sin caché: lo que se compila aquí se firma, y la caché de Go la
           # puede escribir cualquier otro workflow del repo.
           cache: false
@@ -222,7 +222,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           # Como en build: la toolchain parcheada, no el mínimo de vz/go.mod.
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           # Sin caché, como en build: lo que sale de aquí se firma.
           cache: false
       # vz/ es un módulo aparte con cgo que la matriz de test (ubuntu) no ve:
@@ -307,7 +307,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
       - name: build
         shell: bash
@@ -622,7 +622,7 @@ jobs:
       - name: set up Go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
 
       # Firma el SHA256SUMS ya completo (con kling.rb) en el formato de
@@ -853,7 +853,7 @@ jobs:
       - name: set up Go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
       - name: subir kling.rb al tap
         shell: bash
