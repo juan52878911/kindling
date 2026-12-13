@@ -3237,14 +3237,25 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	// suyo y lo readopte (vmmDeCongelado).
 	traza.paso("jail+diff")
 	//
-	// Su muerte, el chroot y el cgroup van en paralelo con lo que queda (el
-	// perforado, la precarga, el sello), que ya no lo necesita: los ficheros
-	// salieron de la jaula por rename. Freeze la espera (muerto) antes de
-	// darse por hecho o por fallido, así que "hecho" sigue siendo la RAM
-	// devuelta.
+	// Su muerte, el chroot y el cgroup van en paralelo con el perforado, la
+	// precarga y el hash del kernel, que no la necesitan: los ficheros
+	// salieron de la jaula por rename. Freeze la espera (esperarMuerte) antes
+	// de tocar los permisos, la sincronización y el sello del volcado, así que
+	// en disco nunca hay un volcado sellado con su VMM vivo sin apuntar, ni
+	// "hecho" antes de devolver la RAM: lo mismo que cuando iba en serie.
 	muerto := make(chan struct{})
+	var panicMuerte any
+	esperarMuerte := func() {
+		<-muerto
+		if panicMuerte != nil {
+			panic(panicMuerte)
+		}
+	}
 	go func() {
+		// Un pánico aquí sube a la goroutine del freeze, como cuando esto
+		// iba en serie, y no tumba el daemon por ir en otra.
 		defer close(muerto)
+		defer func() { panicMuerte = recover() }()
 		if pidViejo := mc.PID; !m.killPaused(mc.ID) && pidViejo > 0 {
 			m.apuntarVMMDeCongelado(mc.ID, pidViejo)
 		}
@@ -3311,6 +3322,9 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	if kerr != nil {
 		log.Printf("warning: %s: could not hash the kernel for the seal: %v", mc.Name, kerr)
 	}
+	traza.paso("hash-kernel")
+	esperarMuerte()
+	traza.paso("esperar-vmm")
 	cerrarVolcado(dir)
 	base := ""
 	if enDiff {
@@ -3323,7 +3337,6 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	// Y el VMM ya está muerto: no hay a qué volver. La máquina queda failed,
 	// con el error y su disco (se puede arrancar de nuevo), y sin el volcado
 	// que nadie va a cargar.
-	traza.paso("hash-kernel")
 	serr := sincronizarVolcado(snapPath, memPath, m.overlayParaLeer(mc.ID))
 	if serr != nil {
 		serr = fmt.Errorf("syncing the frozen state to disk: %w", serr)
@@ -3331,8 +3344,6 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 		serr = fmt.Errorf("sealing the frozen state: %w", serr)
 	}
 	traza.paso("sync+sello")
-	<-muerto
-	traza.paso("esperar-vmm")
 	if serr != nil {
 		// Como tras un diff fallido: el acumulado y su base tampoco valen ya.
 		m.borrarVolcado(mc.ID)
