@@ -372,7 +372,7 @@ func TestEspejoPorAdelantadoSoloConSitio(t *testing.T) {
 // una sola vez, y solo si sale del mismo diff: si el diff cambió, el thaw
 // la rehace.
 func TestFullHechoAlCongelar(t *testing.T) {
-	if _, err := os.Stat("/proc/sys/kernel/random/boot_id"); err != nil {
+	if _, err := os.Stat(rutaArranque); err != nil {
 		t.Skip("sin boot_id")
 	}
 	m, _ := managerConAlmacen(t, "c0aa170000000023", "dorado")
@@ -429,5 +429,65 @@ func TestFullHechoAlCongelar(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(m.alm.dirInstancia(id), marcaFullListo)); !os.IsNotExist(err) {
 		t.Error("la marca sobrevivió a rehacer la memoria")
+	}
+}
+
+// Tras reiniciar el host, la memoria hecha al congelar no vale aunque siga
+// en disco: lo que no llegó a sincronizarse puede faltar. El thaw la rehace.
+// Y si el freeze no puede hacerla, no deja ni memoria ni marca.
+func TestFullHechoAlCongelarNoSobreviveAlReinicio(t *testing.T) {
+	if _, err := os.Stat(rutaArranque); err != nil {
+		t.Skip("sin boot_id")
+	}
+	m, _ := managerConAlmacen(t, "c0aa170000000024", "dorado")
+	if _, err := m.Commit(context.Background(), "c0aa170000000024", "dorado", false); err != nil {
+		t.Fatal(err)
+	}
+	m.sueltas.Wait()
+	id := "0123456789abcdef"
+	dir := filepath.Join(m.root, "machines", id)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !sabeDeHuecos(t, dir) {
+		t.Skip("este sistema de ficheros no distingue huecos")
+	}
+	base := filepath.Join(m.snapDir("dorado"), "mem.file")
+	mc := &api.Machine{ID: id, Name: "copia", MemMiB: 1, DiffBase: base}
+	escribirPaginas(t, filepath.Join(dir, "mem.file"), nil, paginaDe('D'))
+
+	if m.materializarFull(context.Background(), mc, dir) == "" {
+		t.Fatal("el freeze no dejó hecha la memoria")
+	}
+	otro := filepath.Join(t.TempDir(), "boot_id")
+	if err := os.WriteFile(otro, []byte("otro-arranque\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	prev := rutaArranque
+	rutaArranque = otro
+	t.Cleanup(func() { rutaArranque = prev })
+	if m.fullDeCongelar(mc, dir, base) != "" {
+		t.Fatal("el thaw tomó una memoria hecha antes del reinicio")
+	}
+	full, err := m.prepararMemoriaDesdeDiff(context.Background(), mc, dir, base, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := leerPaginas(t, full, 2); !bytes.Equal(got[0], paginaDe('A')) || !bytes.Equal(got[1], paginaDe('D')) {
+		t.Error("la memoria rehecha tras el reinicio no es base + diff")
+	}
+
+	// Sin la base no se puede hacer: ni memoria ni marca en el almacén. El
+	// freeze retira antes la del despertar anterior (borrarMemoriaAlmacen).
+	rutaArranque = prev
+	m.borrarMemoriaAlmacen(id)
+	mc.DiffBase = filepath.Join(t.TempDir(), "no-existe")
+	if m.materializarFull(context.Background(), mc, dir) != "" {
+		t.Fatal("materializarFull sin base devolvió una memoria")
+	}
+	for _, f := range []string{memFull, marcaFullListo} {
+		if _, err := os.Lstat(filepath.Join(m.alm.dirInstancia(id), f)); !os.IsNotExist(err) {
+			t.Errorf("queda %s de una memoria que no se pudo hacer (%v)", f, err)
+		}
 	}
 }

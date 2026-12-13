@@ -176,10 +176,12 @@ func aplicarDiff(ctx context.Context, diffPath, dstPath string) error {
 		}
 		off = fin
 	}
-	// Sin fsync: mem.full se rehace en cada thaw y nadie lo lee tras un
-	// reinicio, y al fundir sobre el acumulado lo ordena sincronizarVolcado
-	// antes del sello, como al resto del volcado.
-	return nil
+	// El fsync se queda aunque mem.full no tenga que sobrevivir a un corte:
+	// es lo único que dice si la escritura llegó al disco. Un error de
+	// escritura diferido (EIO) sin él no se ve, y si la caché suelta esas
+	// páginas el VMM leería las viejas: memoria del invitado corrupta sin
+	// aviso.
+	return out.Sync()
 }
 
 // fusionarDiff deja en acum todo lo escrito desde el dorado: el diff que
@@ -350,12 +352,15 @@ func (m *Manager) fullDeCongelar(mc *api.Machine, dir, base string) string {
 	return enlace
 }
 
+// rutaArranque cambia en cada arranque del host. Variable para los tests.
+var rutaArranque = "/proc/sys/kernel/random/boot_id"
+
 // huellaFull identifica la memoria construida y aquello de lo que sale: el
 // arranque del host (tras un corte, lo no sincronizado puede faltar) y
 // dispositivo, inodo, tamaño y mtime de la memoria, del diff acumulado y de
 // la base. Si cualquiera cambió entre el freeze y el thaw, no casa.
 func huellaFull(full, acum, base string) (string, error) {
-	arranque, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	arranque, err := os.ReadFile(rutaArranque)
 	if err != nil {
 		return "", err
 	}
