@@ -74,6 +74,11 @@ Binaries for every release are on the [Releases](https://github.com/juan52878911
 
 ### Changed
 
+- Freeze and thaw are faster on Linux (docs/optimizacion-extrema.md):
+  - Thawing a copy of a golden takes about a third of the time (79 → 26 ms on the lab). With the CoW store, freeze now prebuilds the memory the next thaw loads, and that memory is no longer fsynced (#348, #349).
+  - Freeze punches the zero pages of a dump in the daemon instead of running `fallocate --dig-holes` (146 → 78 ms) (#350).
+  - The VMM is torn down while freeze finishes its files (#351).
+  - `KLING_FREEZE_TRACE=1` logs how long each freeze step takes.
 - Round 9 behaviour changes:
   - `-wait` on model builds and deploys defaults to a deadline that grows with the model's size instead of a fixed one.
   - The credential store moves to version 4 once a credential uses `upstream`; an older kling refuses it instead of misreading it.
