@@ -3236,27 +3236,37 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	// ese VMM es de este freeze: se apunta para que Thaw no lo tome por uno
 	// suyo y lo readopte (vmmDeCongelado).
 	traza.paso("jail+diff")
-	if pidViejo := mc.PID; !m.killPaused(mc.ID) && pidViejo > 0 {
-		m.apuntarVMMDeCongelado(mc.ID, pidViejo)
-	}
+	//
+	// Su muerte, el chroot y el cgroup van en paralelo con lo que queda (el
+	// perforado, la precarga, el sello), que ya no lo necesita: los ficheros
+	// salieron de la jaula por rename. Freeze la espera (muerto) antes de
+	// darse por hecho o por fallido, así que "hecho" sigue siendo la RAM
+	// devuelta.
+	muerto := make(chan struct{})
+	go func() {
+		defer close(muerto)
+		if pidViejo := mc.PID; !m.killPaused(mc.ID) && pidViejo > 0 {
+			m.apuntarVMMDeCongelado(mc.ID, pidViejo)
+		}
+		// El chroot del jail ya no sirve: se borra aquí, en segundo plano del
+		// despertar, y no al principio del siguiente thaw (3,3 ms medidos ahí).
+		if jailed {
+			if err := m.borrarJail(mc.ID); err != nil {
+				log.Printf("warning: %v", err)
+			}
+		}
+		// La red se queda montada: Thaw la reutiliza (ver red.go), y el
+		// vigilante la desmonta si la máquina pasa mucho tiempo congelada. El
+		// cgroup no hace nada sin proceso; Thaw lo recrea.
+		m.releaseCPU(mc.ID)
+	}()
 	// Si despertó de un diferencial, el VMM mapeaba mem.full (base + diff):
-	// muerto el VMM no lo lee nadie. Un freeze diferencial ya lo retiró al
-	// fundir; uno completo (tras un commit, con el diff apagado o sin base) lo
-	// dejaría ahí, y son GiB por copia dormida en ext4.
+	// muerto el VMM no lo lee nadie, y mientras muere lo sigue mapeando por el
+	// inodo. Un freeze diferencial ya lo retiró al fundir; uno completo (tras
+	// un commit, con el diff apagado o sin base) lo dejaría ahí, y son GiB por
+	// copia dormida en ext4.
 	_ = os.Remove(filepath.Join(dir, memFull))
 	m.borrarMemoriaAlmacen(mc.ID)
-	// El chroot del jail ya no sirve: se borra aquí, en segundo plano del
-	// despertar, y no al principio del siguiente thaw (3,3 ms medidos ahí).
-	if jailed {
-		if err := m.borrarJail(mc.ID); err != nil {
-			log.Printf("warning: %v", err)
-		}
-	}
-	// La red se queda montada: Thaw la reutiliza (ver red.go), y el vigilante
-	// la desmonta si la máquina pasa mucho tiempo congelada. El cgroup no hace
-	// nada sin proceso; Thaw lo recrea.
-	m.releaseCPU(mc.ID)
-	traza.paso("matar-vmm")
 
 	// Firecracker vuelca la memoria entera, pero en una microVM recién arrancada
 	// la mayor parte son páginas a cero. Perforarlas deja el fichero disperso: el
@@ -3321,6 +3331,8 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 		serr = fmt.Errorf("sealing the frozen state: %w", serr)
 	}
 	traza.paso("sync+sello")
+	<-muerto
+	traza.paso("esperar-vmm")
 	if serr != nil {
 		// Como tras un diff fallido: el acumulado y su base tampoco valen ya.
 		m.borrarVolcado(mc.ID)
