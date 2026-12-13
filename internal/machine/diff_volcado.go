@@ -174,7 +174,10 @@ func aplicarDiff(ctx context.Context, diffPath, dstPath string) error {
 		}
 		off = fin
 	}
-	return out.Sync()
+	// Sin fsync: mem.full se rehace en cada thaw y nadie lo lee tras un
+	// reinicio, y al fundir sobre el acumulado lo ordena sincronizarVolcado
+	// antes del sello, como al resto del volcado.
+	return nil
 }
 
 // fusionarDiff deja en acum todo lo escrito desde el dorado: el diff que
