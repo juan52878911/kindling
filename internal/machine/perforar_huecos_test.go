@@ -42,3 +42,35 @@ func TestPerforarHuecosEnElDaemon(t *testing.T) {
 		t.Error("perforarHuecos siguió un enlace")
 	}
 }
+
+// Un mem.file con un segundo enlace duro no se toca: perforarlo cambiaría
+// también el otro nombre, que puede no ser del daemon.
+func TestPerforarHuecosRechazaEnlaceDuro(t *testing.T) {
+	dir := t.TempDir()
+	mem := filepath.Join(dir, "mem.file")
+	want := volcadoDeMuestra(t, mem)
+	if err := os.Link(mem, filepath.Join(dir, "otro")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := perforarHuecos(context.Background(), mem); err == nil {
+		t.Error("perforarHuecos aceptó un fichero con dos enlaces")
+	}
+	if got, err := os.ReadFile(mem); err != nil || !bytes.Equal(got, want) {
+		t.Errorf("el fichero rechazado cambió (%v)", err)
+	}
+}
+
+// Cancelado, devuelve el error y el volcado se lee igual que antes.
+func TestPerforarHuecosCanceladoDejaElContenido(t *testing.T) {
+	dir := t.TempDir()
+	mem := filepath.Join(dir, "mem.file")
+	want := volcadoDeMuestra(t, mem)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := perforarHuecos(ctx, mem); err == nil {
+		t.Error("perforarHuecos cancelado no devolvió error")
+	}
+	if got, err := os.ReadFile(mem); err != nil || !bytes.Equal(got, want) {
+		t.Errorf("cancelar cambió el contenido (%v)", err)
+	}
+}
