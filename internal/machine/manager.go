@@ -3257,6 +3257,13 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	// nada sin proceso; Thaw lo recrea.
 	m.releaseCPU(mc.ID)
 	traza.paso("matar-vmm")
+	// La memoria que cargará el siguiente thaw, ya hecha (con el almacén):
+	// construirla aquí corre en segundo plano del despertar.
+	full := ""
+	if enDiff {
+		full = m.materializarFull(ctx, mc, dir)
+		traza.paso("full")
+	}
 
 	// Firecracker vuelca la memoria entera, pero en una microVM recién arrancada
 	// la mayor parte son páginas a cero. Perforarlas deja el fichero disperso: el
@@ -3283,10 +3290,24 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	// thaw termine antes de que el invitado despierte (medido: 19 ms de resync
 	// con la caché fría frente a 5 ms con ella caliente). Esto va en el
 	// congelado, que corre en segundo plano, y no en el despertar.
+	//
+	// Si ya está hecha la memoria del siguiente thaw, lo que se deja en la
+	// caché es ella: es lo que cargará el VMM, y el diff no lo vuelve a leer
+	// nadie hasta el próximo freeze.
 	traza.paso("huecos")
-	if allocatedBytes(memPath) > cacheTibiaMaxBytes {
+	// Esa se lee en segundo plano, con turno (precargarEnFondo): ocupa más
+	// que el diff, y el freeze no tiene por qué esperarla.
+	switch {
+	case full != "":
 		dropCache(memPath)
-	} else {
+		if allocatedBytes(full) > cacheTibiaMaxBytes {
+			dropCache(full)
+		} else {
+			precargarEnFondo(context.Background(), full)
+		}
+	case allocatedBytes(memPath) > cacheTibiaMaxBytes:
+		dropCache(memPath)
+	default:
 		precargar(context.Background(), memPath)
 	}
 
@@ -4112,9 +4133,12 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 			return nil, fmt.Errorf("machine %q can't be thawed: %w", mc.Name, err)
 		}
 		var tm tiemposMemoria
-		full, err := m.prepararMemoriaDesdeDiff(ctx, mc, dir, base, &tm)
-		if err != nil {
-			return nil, fmt.Errorf("machine %q can't be thawed: %w", mc.Name, err)
+		full := m.fullDeCongelar(mc, dir, base)
+		if full == "" {
+			var err error
+			if full, err = m.prepararMemoriaDesdeDiff(ctx, mc, dir, base, &tm); err != nil {
+				return nil, fmt.Errorf("machine %q can't be thawed: %w", mc.Name, err)
+			}
 		}
 		memPath = full
 		crono.marcaMemoria(tm)

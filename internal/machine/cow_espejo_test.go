@@ -1,6 +1,7 @@
 package machine
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -364,5 +365,69 @@ func TestEspejoPorAdelantadoSoloConSitio(t *testing.T) {
 	a.libreAlmacen = func(string) (int64, int64, error) { return 1 << 30, 900 << 20, nil }
 	if hecho, err := a.espejarMemoria(context.Background(), "justo", src, 0); err != nil || !hecho {
 		t.Fatalf("con sitio de sobra: hecho=%v err=%v", hecho, err)
+	}
+}
+
+// La memoria que deja hecha el freeze (materializarFull) la toma el thaw
+// una sola vez, y solo si sale del mismo diff: si el diff cambió, el thaw
+// la rehace.
+func TestFullHechoAlCongelar(t *testing.T) {
+	if _, err := os.Stat("/proc/sys/kernel/random/boot_id"); err != nil {
+		t.Skip("sin boot_id")
+	}
+	m, _ := managerConAlmacen(t, "c0aa170000000023", "dorado")
+	if _, err := m.Commit(context.Background(), "c0aa170000000023", "dorado", false); err != nil {
+		t.Fatal(err)
+	}
+	m.sueltas.Wait()
+	id := "0123456789abcdee"
+	dir := filepath.Join(m.root, "machines", id)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !sabeDeHuecos(t, dir) {
+		t.Skip("este sistema de ficheros no distingue huecos")
+	}
+	base := filepath.Join(m.snapDir("dorado"), "mem.file")
+	mc := &api.Machine{ID: id, Name: "copia", MemMiB: 1, DiffBase: base}
+	escribirPaginas(t, filepath.Join(dir, "mem.file"), nil, paginaDe('D'))
+
+	ruta := m.materializarFull(context.Background(), mc, dir)
+	if ruta == "" {
+		t.Fatal("el freeze no dejó hecha la memoria")
+	}
+	if got := leerPaginas(t, ruta, 2); !bytes.Equal(got[0], paginaDe('A')) || !bytes.Equal(got[1], paginaDe('D')) {
+		t.Error("la memoria hecha al congelar no es base + diff")
+	}
+	enlace := m.fullDeCongelar(mc, dir, base)
+	if enlace == "" {
+		t.Fatal("el thaw no tomó la memoria hecha al congelar")
+	}
+	if dst, err := os.Readlink(enlace); err != nil || dst != ruta {
+		t.Errorf("enlace a %q (%v), quería %q", dst, err, ruta)
+	}
+	if m.fullDeCongelar(mc, dir, base) != "" {
+		t.Error("la marca vale para un segundo thaw")
+	}
+
+	// Freeze otra vez, y el diff cambia antes del thaw: no casa.
+	if m.materializarFull(context.Background(), mc, dir) == "" {
+		t.Fatal("el segundo freeze no dejó hecha la memoria")
+	}
+	time.Sleep(10 * time.Millisecond)
+	_ = os.Remove(filepath.Join(dir, "mem.file"))
+	escribirPaginas(t, filepath.Join(dir, "mem.file"), nil, paginaDe('E'))
+	if m.fullDeCongelar(mc, dir, base) != "" {
+		t.Error("el thaw tomó una memoria hecha con otro diff")
+	}
+	full, err := m.prepararMemoriaDesdeDiff(context.Background(), mc, dir, base, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := leerPaginas(t, full, 2); !bytes.Equal(got[1], paginaDe('E')) {
+		t.Error("el thaw rehecho no lleva el diff nuevo")
+	}
+	if _, err := os.Lstat(filepath.Join(m.alm.dirInstancia(id), marcaFullListo)); !os.IsNotExist(err) {
+		t.Error("la marca sobrevivió a rehacer la memoria")
 	}
 }
