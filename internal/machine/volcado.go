@@ -88,8 +88,8 @@ type sello struct {
 	// Arch es la arquitectura del host que volcó (runtime.GOARCH): otra no lo
 	// carga (causaObsoletoEn). Opcional: sin él no se compara.
 	Arch string `json:"arch,omitempty"`
-	// Comprimido: la memoria está en mem.lz4 y no hay mem.file (esquema 2,
-	// volcado_comprimido.go). MemBytes sigue siendo el tamaño de mem.file.
+	// Comprimido: la memoria está en mem.lz4 y mem.file queda vacío (esquema
+	// 2, volcado_comprimido.go). MemBytes sigue siendo el tamaño de mem.file.
 	Comprimido *comprimido `json:"compressed,omitempty"`
 }
 
