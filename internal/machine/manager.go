@@ -3096,7 +3096,9 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 		// Y antes, que suelte su caché: el apretón solo no la alcanza
 		// (soltarCacheInvitado). Sin agente que conteste, ni se intenta.
 		if !sinAgente && !apretonVolcadoApagado() {
-			soltarCacheInvitado(ctx, mc)
+			if n := soltarCacheInvitado(ctx, mc); n > 0 {
+				log.Printf("freeze %s: the guest dropped ~%d MiB of page cache before the dump", mc.Name, n)
+			}
 		}
 		apretado = apretarAntesDeVolcar(ctx, c, mc)
 	}
