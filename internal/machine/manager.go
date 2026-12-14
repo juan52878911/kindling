@@ -3093,6 +3093,11 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	// vuelcan igual (están sucias) y costaría hasta 2 s y su caché.
 	apretado := 0
 	if !enDiff {
+		// Y antes, que suelte su caché: el apretón solo no la alcanza
+		// (soltarCacheInvitado). Sin agente que conteste, ni se intenta.
+		if !sinAgente && !apretonVolcadoApagado() {
+			soltarCacheInvitado(ctx, mc)
+		}
 		apretado = apretarAntesDeVolcar(ctx, c, mc)
 	}
 
