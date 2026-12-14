@@ -165,8 +165,65 @@ Ninguna de las dos toca el jailer, verity, el aislamiento, el egress ni los alea
 1. **El binario de Firecracker en cada jaula.** El jailer copia 3,6 MiB por máquina, diez veces lo que ocupa ahora su overlay. En una raíz ext4 es una copia de verdad. Con la jaula sobre XFS o btrfs, `copy_file_range` la haría reflink.
 2. **Snapshots de imagen.** El espejo en `cow/bases` duplica el volcado: se estima de 84 a 42 MiB por snapshot de imagen. Sin medir.
 3. **DAX** en un host con 40 bits de dirección física o más.
-4. **`mem.file` comprimido** (zstd) donde no haya reflink. Sin medir.
+4. **`mem.file` comprimido.** Medido en la tercera tanda: entra como opción en #357.
 5. **RAM en marcha.** Free page reporting o un globo que se infle en reposo. Sin medir.
+
+## Tercera tanda: volcados comprimidos (2026-12-14)
+
+La pregunta era si compensa comprimir los volcados del freeze (`mem.file`, los diferenciales y el espejo de los snapshots de imagen), con qué algoritmo y a qué coste en el thaw. Se midió en kling-pve con el mismo daemon privado y las mismas máquinas de 256 MiB que en la tanda de espacio, sin #356 (con él, el volcado de node ya parte de 41 MiB).
+
+### Algoritmo
+
+Fuera de línea, sobre volcados reales de kling-pve:
+
+| | ratio | comprime | descomprime |
+|---|---|---|---|
+| lz4 (el códec de #357) | 2,47× | 185-230 MB/s | 1,19 GB/s |
+| zstd -1 | 3,15× | ~360 MB/s | ~1,1 GB/s |
+| zstd -3 | 3,45× | ~225 MB/s | ~940 MB/s |
+
+zstd comprime un 30-40 % más, pero el módulo no tiene dependencias y `internal/zstd` de la biblioteca estándar solo descomprime. Habría que vendorizar un codificador entero para ganar unos 8 MiB por máquina. LZ4 por bloques cabe en 300 líneas y descomprime igual de rápido en este host. En el Mac, lz4 -1 da 2,45× a 1253 MB/s comprimiendo y 6717 MB/s descomprimiendo.
+
+### Lo que entró (PR)
+
+#357, apagado por defecto. Con `KLING_COMPRESS_FROZEN_AFTER=<duración>` (solo Linux), un paso más del vigilante comprime el `mem.file` de las máquinas congeladas en completo desde hace más de ese tiempo, cuatro por vuelta como mucho. Resultado: `mem.lz4`, bloques de 1 MiB con su CRC32C, sin guardar huecos ni bloques a cero. El thaw lo descomprime en paralelo a un `mem.file` disperso antes de cargar. Medianas de 5 rondas A/B alternadas; «fría» es con `mem.file` y `mem.lz4` fuera de la caché de página, como una máquina que lleva rato dormida:
+
+| | alpine | python | node |
+|---|---|---|---|
+| volcado en disco, MiB asignados | 42,6 → 18,2 (2,3×) | 59,7 → 26,6 (2,2×) | 94,7 → 44,7 (2,1×) |
+| thaw con `mem.file` en caché | 22 ms | 24 ms | 25 ms |
+| thaw en fría | 24 ms | 37 ms | 46 ms |
+| thaw comprimida (fría) | 56 ms (+32) | 68 ms (+31) | 100 ms (+54) |
+| primer exec tras el thaw | igual (9-11 ms) | igual | igual |
+| freeze | igual: se comprime después, en segundo plano | | |
+| comprimir, una vez por freeze, un núcleo | 214 ms | 310 ms | 540 ms |
+
+La regla: cada máquina comprimida ahorra 24-50 MiB de disco mientras duerme, y cada thaw paga 30-55 ms más. Compensa en hosts donde el disco limita cuántas máquinas congeladas se guardan, con máquinas que duermen horas o días (servidores MCP ociosos, sandboxes guardados, máquinas de desarrollo de noche). No compensa en las que se despiertan cada pocos minutos. El valor tiene que ser mayor que el intervalo habitual entre thaws de una misma máquina; `1h` es un buen comienzo.
+
+En la primera versión el thaw comprimido de node costaba 190 ms y no 100. La mitad estaba en `load_ms`: el fichero descomprimido se renombraba encima del `mem.file` vacío, y en ese caso ext4 (`auto_da_alloc`) escribe los datos nuevos en el siguiente commit del diario. El fsync del directorio al retirar el sello forzaba ese commit justo antes de cargar, 55-70 ms con node. Ahora se borra antes el marcador y se renombra a un nombre libre. También se quitó la precarga en segundo plano de un fichero recién descomprimido, que ya está en la caché; esto no cambió las cifras.
+
+El desglose del despertar apunta la descompresión en `memory_ms` (60-67 ms con node); la carga del VMM queda en 2-3 ms.
+
+Garantías (detalle en la PR):
+
+- Un volcado comprimido roto o a medio escribir no se carga. Antes de escribir nada se valida la estructura entera: cabecera, cada registro con su CRC, orden y límites de los bloques, un pie con la cuenta y la suma de los registros, y el tamaño frente al sello. Después, cada bloque con su CRC32C. Un test cambia 400 bits al azar y los detecta todos. Hoy `mem.file` no lleva ninguna suma, así que en esto la integridad mejora.
+- El compresor descomprime cada bloque y lo compara antes de escribirlo.
+- Se comprime sin el cerrojo a un temporal con fsync. Con el cerrojo, solo se publica si el sello, el inodo de `mem.file` y el overlay siguen iguales. Un corte en cualquier punto deja el volcado viejo o el nuevo, nunca uno a medias.
+- Sello de esquema 2. `mem.file` queda como fichero vacío, así que un kling anterior llega a «hecho por un kling más nuevo» y no lo toca.
+
+### Lo que no se comprime
+
+- **Dorados, snapshots de imagen y su espejo en `cow/bases`.** Todas las copias mapean su `mem.file` y lo comparten por la caché de página: comprimirlo rompería eso.
+- **Las copias congeladas en diferencial** (`run -from`, plantillas). Su `mem.file` es un enlace al almacén que comparte extents con el dorado. Comprobado: una copia `-from` congelada más tiempo que el umbral no se toca y despierta en 67 ms, como antes. Su `mem.full` también vive en el almacén btrfs y comparte con el dorado.
+- **Los que no son un fichero regular con un solo enlace**, y los que no tienen sello.
+- **macOS.** kling-hv lee la cabecera de `mem.file` (`meta.go`, `kling upgrade`).
+
+### Lo que no funcionó o no se hizo
+
+- **Descompresión perezosa por páginas.** Haría falta un manejador de userfaultfd que sirva las páginas a demanda. kindling no lo tiene: carga `mem.file` con `MAP_PRIVATE` precisamente para que las copias compartan la caché de página. Eso sería otro backend de memoria del VMM. Con 1 MiB por bloque y la descompresión en paralelo, el fichero entero cuesta 60 ms para node.
+- **zstd.** Ver la tabla de arriba.
+- **Comprimir en el freeze.** Pagaría el freeze y también el thaw de las máquinas que se despiertan pronto. Por eso se hace en segundo plano y pasado el umbral.
+- **Lo que se pierde.** Una máquina con `mem.file` todavía en caché despierta en 22-25 ms; comprimida, nunca baja de 56-100 ms. Por eso viene apagado.
 
 ## Trampas encontradas
 
@@ -177,4 +234,5 @@ Ninguna de las dos toca el jailer, verity, el aislamiento, el egress ni los alea
 - Los tests de `internal/machine` en Linux crean almacenes btrfs de 16 GiB «reservados» en `TMPDIR`. Con un disco al 80 % hay que lanzarlos de pocos en pocos y mirar `df`.
 - `TestVonBenchConGatewayFalso` volvió a fallar en el CI de #355. Pasó al relanzarlo.
 - Los tests de `internal/machine` en Linux `TestVMMNoEscribeUnVolumenRO`, `TestRunFromConPersisteAntesDelVMM` y `TestVMMVivoDeNoEscaneaProcConElSocketRancio` fallan en el CT de kling-pve también en `main`: dependen del entorno.
+- En ext4, renombrar un fichero recién escrito encima de otro lo vuelca en el siguiente commit del diario (`auto_da_alloc`). Un fsync de directorio poco después lo paga entero.
 - virtio-pmem pide que el fichero mida un múltiplo de 2 MiB. Un `firecracker --no-api` a pelo necesita `"drives": []` en su configuración aunque no tenga discos.

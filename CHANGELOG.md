@@ -82,6 +82,7 @@ Binaries for every release are on the [Releases](https://github.com/juan52878911
 - Machines take less space on Linux (docs/optimizacion-extrema.md):
   - Overlays, volumes and shares are formatted with their inode tables already zeroed, so the guest no longer writes them after mounting: a new machine's overlay 8.4 → 0.4 MiB, a mounted 1 GiB volume 48.6 → 0.7 MiB (#355).
   - Freeze asks the guest agent to drop its page cache before the balloon squeeze: a frozen node machine's memory file 94 → 41 MiB. The first new process after thaw reads its files from disk again; `KLING_SQUEEZE_BEFORE_DUMP=0` turns it off (#356).
+  - `KLING_COMPRESS_FROZEN_AFTER=<duration>` (off by default) compresses the memory dump of a machine frozen for longer than that, with a checksum per block: 2.1-2.3× less disk, 30-55 ms more on its next thaw. Goldens and their copies are left alone (#357).
 - Round 9 behaviour changes:
   - `-wait` on model builds and deploys defaults to a deadline that grows with the model's size instead of a fixed one.
   - The credential store moves to version 4 once a credential uses `upstream`; an older kling refuses it instead of misreading it.
