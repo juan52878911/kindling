@@ -57,6 +57,8 @@ var selloDesde = time.Date(2026, 9, 23, 5, 28, 42, 0, time.UTC)
 //	   sin_agente (v0.19), que un kling anterior ignora sin daño salvo
 //	   diff_base, al que protege que state.json pase a 2 (manager.go).
 //	1: lo mismo, con "schema": 1.
+//	2: la memoria está comprimida en mem.lz4 (campo compressed). Solo esos
+//	   sellos lo llevan; los demás siguen en 1.
 //
 // Súbela cuando un kling anterior fuera a dar por bueno un volcado que no
 // sabría cargar: uno más nuevo no se descongela (se dice que hay que
@@ -86,6 +88,9 @@ type sello struct {
 	// Arch es la arquitectura del host que volcó (runtime.GOARCH): otra no lo
 	// carga (causaObsoletoEn). Opcional: sin él no se compara.
 	Arch string `json:"arch,omitempty"`
+	// Comprimido: la memoria está en mem.lz4 y no hay mem.file (esquema 2,
+	// volcado_comprimido.go). MemBytes sigue siendo el tamaño de mem.file.
+	Comprimido *comprimido `json:"compressed,omitempty"`
 }
 
 // Las dos operaciones de disco de las marcas, como variables para que un test
@@ -174,12 +179,22 @@ func sellarVolcado(dir, kernelSHA, vmm, diffBase string, sinAgente bool) error {
 	if err != nil {
 		return err
 	}
-	b, _ := json.Marshal(sello{Cabecera: esquema.Cabecera{Schema: versionSello}, SnapSHA256: snapSHA, MemBytes: fi.Size(),
-		At: time.Now(), KernelSHA256: kernelSHA, VMM: vmm, DiffBase: diffBase, SinAgente: sinAgente, Arch: runtime.GOARCH})
-	if err := durable.Escribir(filepath.Join(dir, marcaOK), b, 0o600); err != nil {
+	if err := escribirSello(dir, sello{Cabecera: esquema.Cabecera{Schema: versionSello}, SnapSHA256: snapSHA, MemBytes: fi.Size(),
+		At: time.Now(), KernelSHA256: kernelSHA, VMM: vmm, DiffBase: diffBase, SinAgente: sinAgente, Arch: runtime.GOARCH}); err != nil {
 		return err
 	}
+	// Un mem.lz4 de antes (un corte entre su rename y su sello) ya no es de
+	// este volcado.
+	if err := os.Remove(filepath.Join(dir, memComprimida)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Printf("warning: could not remove a stale %s: %v", memComprimida, err)
+	}
 	return os.Remove(filepath.Join(dir, marcaEnCurso))
+}
+
+// escribirSello escribe s como sello de dir, durable.
+func escribirSello(dir string, s sello) error {
+	b, _ := json.Marshal(s)
+	return durable.Escribir(filepath.Join(dir, marcaOK), b, 0o600)
 }
 
 // sincronizarVolcado lleva a disco snap.file, mem.file y el overlay antes del
@@ -268,7 +283,7 @@ func (m *Manager) borrarVolcadoParcial(id string, jailed bool, dir string) {
 // borrar se avisa y no bloquea.
 func (m *Manager) borrarVolcado(id string) {
 	dir := m.dir(id)
-	for _, f := range []string{"snap.file", "mem.file", memDiff, memFull, marcaOK, marcaEnCurso} {
+	for _, f := range []string{"snap.file", "mem.file", memComprimida, memDiff, memFull, marcaOK, marcaEnCurso} {
 		if err := os.Remove(filepath.Join(dir, f)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			log.Printf("warning: %s: could not remove its %s: %v", shortID(id), f, err)
 		}
@@ -283,12 +298,23 @@ var errVolcadoIncompleto = errors.New("the frozen state is incomplete")
 // el FrozenAt de la máquina (nil si no consta): de después de selloDesde, el
 // volcado tiene que llevar sello.
 func volcadoValido(dir string, congelada *time.Time) error {
-	for _, f := range []string{"snap.file", "mem.file"} {
+	falta := func(f string) error {
 		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
 			return fmt.Errorf("%w: %s is missing", errVolcadoIncompleto, f)
 		}
+		return nil
+	}
+	if err := falta("snap.file"); err != nil {
+		return err
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, marcaOK))
+	// Un sello comprimido (volcado_comprimido.go) no tiene mem.file: lo
+	// comprueba más abajo, contra mem.lz4.
+	if err != nil || leerSelloDe(raw).Comprimido == nil {
+		if err := falta("mem.file"); err != nil {
+			return err
+		}
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		if _, err := os.Stat(filepath.Join(dir, marcaEnCurso)); err == nil {
 			return fmt.Errorf("%w: the freeze was interrupted before it finished writing", errVolcadoIncompleto)
@@ -305,7 +331,7 @@ func volcadoValido(dir string, congelada *time.Time) error {
 	// De un kling más nuevo: no está incompleto, y no se sabe cargar. Es un
 	// *esquema.ErrMasNuevo, no errVolcadoIncompleto, para que nadie lo trate
 	// como basura (gc.go lo conserva).
-	if _, err := esquema.Comprobar(filepath.Join(dir, marcaOK), raw, versionSello); esquema.EsMasNuevo(err) {
+	if _, err := esquema.Comprobar(filepath.Join(dir, marcaOK), raw, versionSelloComprimido); esquema.EsMasNuevo(err) {
 		return err
 	}
 	var s sello
@@ -313,11 +339,19 @@ func volcadoValido(dir string, congelada *time.Time) error {
 		return fmt.Errorf("%w: unreadable seal: %v", errVolcadoIncompleto, err)
 	}
 
-	fi, err := os.Stat(filepath.Join(dir, "mem.file"))
-	if err != nil {
+	if s.Comprimido != nil {
+		// Solo el tamaño, como con mem.file: la estructura y las sumas de
+		// cada bloque se comprueban al descomprimir (descomprimirVolcado).
+		fi, err := os.Stat(filepath.Join(dir, memComprimida))
+		if err != nil {
+			return fmt.Errorf("%w: %s is missing", errVolcadoIncompleto, memComprimida)
+		}
+		if s.Schema < versionSelloComprimido || fi.Size() != s.Comprimido.Bytes {
+			return fmt.Errorf("%w: the compressed memory dump is %d bytes and should be %d", errVolcadoIncompleto, fi.Size(), s.Comprimido.Bytes)
+		}
+	} else if fi, err := os.Stat(filepath.Join(dir, "mem.file")); err != nil {
 		return err
-	}
-	if fi.Size() != s.MemBytes {
+	} else if fi.Size() != s.MemBytes {
 		return fmt.Errorf("%w: the memory dump is %d bytes and should be %d", errVolcadoIncompleto, fi.Size(), s.MemBytes)
 	}
 	got, err := digest.File(filepath.Join(dir, "snap.file"))
@@ -341,11 +375,15 @@ func vmmDelVolcado(dir string) string { return leerSello(dir).VMM }
 
 // leerSello lee el sello de dir; vacío si no hay o no se lee.
 func leerSello(dir string) sello {
-	var s sello
 	raw, err := os.ReadFile(filepath.Join(dir, marcaOK))
 	if err != nil {
-		return s
+		return sello{}
 	}
+	return leerSelloDe(raw)
+}
+
+func leerSelloDe(raw []byte) sello {
+	var s sello
 	_ = json.Unmarshal(raw, &s)
 	return s
 }

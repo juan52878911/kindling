@@ -461,6 +461,9 @@ type Manager struct {
 	// pruebasTrasEscaneo, si no es nil, se llama en el paso sweepDirs del
 	// vigilante entre el escaneo y la toma de m.mu (P9). Para las pruebas.
 	pruebasTrasEscaneo func()
+	// pruebasTrasComprimir, si no es nil, se llama en comprimirVolcadoDe
+	// entre comprimir (sin el cerrojo) y publicar (con él).
+	pruebasTrasComprimir func()
 	// pruebasEscaneoHuerfanos, si no es nil, se llama en killOrphanVMMs justo
 	// antes de escanear los procesos. Para las pruebas.
 	pruebasEscaneoHuerfanos func()
@@ -4092,6 +4095,17 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 		return nil, merr
 	}
 	defer releaseMem()
+	// Congelada y comprimida (volcado_comprimido.go): mem.file se reconstruye
+	// de mem.lz4, bloque a bloque y con su suma, antes de cargar nada.
+	if sl.Comprimido != nil {
+		if err := descomprimirVolcado(ctx, dir, sl.Comprimido, sl.MemBytes); errors.Is(err, errVolcadoIncompleto) {
+			return nil, fmt.Errorf("machine %q can't be thawed: %w. Its disk is intact: stop it and boot it cold "+
+				"(kling stop %s && kling start %s); the memory of the freeze is lost",
+				mc.Name, err, mc.Name, mc.Name)
+		} else if err != nil {
+			return nil, fmt.Errorf("machine %q can't be thawed: decompressing its memory dump: %w", mc.Name, err)
+		}
+	}
 	// Congelada en diferencial (diff_volcado.go): el VMM carga de un solo
 	// fichero, base + diff, que se construye aquí y vive mientras corra.
 	base := sl.DiffBase
@@ -4347,6 +4361,10 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 	}
 	elapsed := time.Since(start).Milliseconds()
 	crono.marca(&crono.p.LoadMS)
+	// Cargada: el volcado comprimido ya no es de nadie (el sello se retiró).
+	if sl.Comprimido != nil {
+		_ = os.Remove(filepath.Join(dir, memComprimida))
+	}
 	// Cargada y reanudada: la compuerta, para el siguiente (P3).
 	release()
 	// Un volcado de antes de globo_ritmo.go trae las estadísticas cada 1 s.

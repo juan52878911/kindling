@@ -274,7 +274,8 @@ func (m *Manager) reconciliarEstado() (resyncPendientes []string, limpieza *limp
 			// medias): una warm sin snap.file ni mem.file no es ese caso, y
 			// sigue como siempre (el thaw dice qué falta).
 			dir := m.dir(mc.ID)
-			hayVolcado := existe(filepath.Join(dir, "snap.file")) && existe(filepath.Join(dir, "mem.file"))
+			hayVolcado := existe(filepath.Join(dir, "snap.file")) &&
+				(existe(filepath.Join(dir, "mem.file")) || existe(filepath.Join(dir, memComprimida)))
 			if mc.State == api.StateWarm && hayVolcado {
 				if err := volcadoValido(dir, mc.FrozenAt); err != nil && !esquema.EsMasNuevo(err) {
 					ahora := time.Now()
@@ -1234,6 +1235,9 @@ func (m *Manager) vueltaVigilante(ctx context.Context) {
 		// Y, si el disco aprieta, recuperar espacio eliminando instancias
 		// dormidas que se pueden recrear desde su snapshot.
 		{"gcDisk", func() { m.gcDisk(ctx) }},
+		// Y los volcados que llevan mucho congelados, comprimidos si se pidió
+		// (KLING_COMPRESS_FROZEN_AFTER, volcado_comprimido.go).
+		{"comprimirDormidas", func() { m.comprimirDormidas(ctx) }},
 		// El disco se recalcula aquí y no en List(): así `kling ps` no paga un
 		// recorrido por máquina, y el dato sigue fresco para las que están
 		// escribiendo.
