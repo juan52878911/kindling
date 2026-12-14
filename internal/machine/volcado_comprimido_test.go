@@ -109,7 +109,7 @@ func restos(t *testing.T, dir string) []string {
 func TestVolcadoComprimidoIdaYVuelta(t *testing.T) {
 	dir := t.TempDir()
 	mem := volcadoDePrueba(t, dir)
-	original, _ := os.Stat(filepath.Join(dir, "mem.file"))
+	original := allocatedBytes(filepath.Join(dir, "mem.file"))
 	sl := comprimirEnDir(t, dir)
 	if sl.Comprimido.Bytes >= int64(len(mem))/2 {
 		t.Errorf("el comprimido ocupa %d bytes de %d", sl.Comprimido.Bytes, len(mem))
@@ -136,7 +136,7 @@ func TestVolcadoComprimidoIdaYVuelta(t *testing.T) {
 	if fi.Mode().Perm() != snap.Mode().Perm() {
 		t.Errorf("permisos %v, los de snap.file son %v", fi.Mode().Perm(), snap.Mode().Perm())
 	}
-	if a, o := allocatedOr(fi), allocatedOr(original); a > o {
+	if a, o := allocatedBytes(filepath.Join(dir, "mem.file")), original; a > o {
 		t.Errorf("el reconstruido ocupa %d bytes y el original %d: los huecos y los ceros debían quedar dispersos", a, o)
 	}
 	if r := restos(t, dir); len(r) > 0 {

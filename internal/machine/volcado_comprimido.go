@@ -188,6 +188,7 @@ func (m *Manager) comprimirVolcadoDe(ctx context.Context, id string) (bool, erro
 	if !solo {
 		return false, nil
 	}
+	ocupaba := allocatedBytes(memPath)
 
 	tmp, err := os.CreateTemp(dir, ".mem.lz4.*")
 	if err != nil {
@@ -234,7 +235,7 @@ func (m *Manager) comprimirVolcadoDe(ctx context.Context, id string) (bool, erro
 	if err != nil {
 		return false, nil
 	}
-	if despues, _ := identidadDe(fi2); despues != antes {
+	if despues, _ := identidadDe(fi2); despues != antes || diskSinTocarDesdeVolcado(dir) != nil {
 		return false, nil
 	}
 	selloFi, err := os.Stat(filepath.Join(dir, marcaOK))
@@ -250,8 +251,9 @@ func (m *Manager) comprimirVolcadoDe(ctx context.Context, id string) (bool, erro
 	sl.Schema = versionSelloComprimido
 	sl.Comprimido = &c
 	if err := escribirSello(dir, sl); err != nil {
-		// El sello viejo sigue y mem.file también: mem.lz4 sobra.
-		_ = os.Remove(dst)
+		// mem.lz4 se queda: si el rename del sello llegó a hacerse, es el
+		// volcado; si no, sobra y el siguiente sellado o barrido lo pisa.
+		// mem.file sigue lleno en los dos casos.
 		return false, err
 	}
 	// La mtime del sello es la referencia de diskSinTocarDesdeVolcado: la del
@@ -261,16 +263,8 @@ func (m *Manager) comprimirVolcadoDe(ctx context.Context, id string) (bool, erro
 		return true, fmt.Errorf("the dump is compressed but mem.file is still full: %w", err)
 	}
 	log.Printf("compress: %s: memory dump %d MiB -> %d MiB in %d ms", shortID(id),
-		allocatedOr(fi)>>20, c.Bytes>>20, duracion.Milliseconds())
+		ocupaba>>20, c.Bytes>>20, duracion.Milliseconds())
 	return true, nil
-}
-
-// allocatedOr es lo que ocupa fi en disco (bloques asignados), o su tamaño.
-func allocatedOr(fi os.FileInfo) int64 {
-	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
-		return st.Blocks * 512
-	}
-	return fi.Size()
 }
 
 // vaciarMemSobrante vacía el mem.file lleno que queda junto a un volcado
