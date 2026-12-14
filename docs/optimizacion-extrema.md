@@ -1,6 +1,6 @@
-# Optimización extrema: primera tanda (2026-12-13)
+# Optimización extrema (2026-12-13 y 2026-12-14)
 
-Meta de la tanda: hacer el doble de rápido y con la mitad de espacio los caminos calientes de kindling, en Linux (Firecracker x86) y en Mac (kling-hv). Cada idea va en su rama y se mide antes y después en las mismas condiciones. Si gana y pasa `go test -race ./...`, gofmt y vet, sale como PR con sus cifras.
+Meta de la primera tanda: hacer el doble de rápido y con la mitad de espacio los caminos calientes de kindling, en Linux (Firecracker x86) y en Mac (kling-hv). Cada idea va en su rama y se mide antes y después en las mismas condiciones. Si gana y pasa `go test -race ./...`, gofmt y vet, sale como PR con sus cifras.
 
 ## Dónde y cómo se midió
 
@@ -103,8 +103,70 @@ Por ganancia esperada:
 2. **Copias desde snapshot de imagen en diferencial.** Hoy no se congelan en diff porque su base es una caché que se poda. Fijarla mientras haya copias congeladas daría a estas máquinas lo de #349.
 3. **Pool de VMM ya enjaulados en Linux.** spawn + socket son ~7-8 ms de los ~19 del despertar.
 4. **Arranque en frío hasta exec** (343 ms en Linux, 140 en Mac). Es el arranque del invitado. Faltan su desglose y un init más ligero.
-5. **Espacio.** `mem.file` comprimido o deduplicado entre copias donde no haya reflink, tamaño de imágenes y RAM por VM. No se midió en esta tanda.
+5. **Espacio.** Ver «Segunda tanda: espacio».
 6. **Importar OCI.** Escritura de ext4 en paralelo.
+
+## Segunda tanda: espacio (2026-12-14)
+
+Meta: la mitad de disco y de RAM por máquina en los caminos reales, y diez veces si se podía. Todo se midió en kling-pve con el mismo daemon privado, máquinas de 256 MiB y tres imágenes importadas: `alpine:3.20`, `python:3.12-alpine` y `node:22-alpine`. En el Mac no se midió esta vez.
+
+### Línea base
+
+`main` (ba722dfe), por máquina, en MiB asignados (no aparentes):
+
+| | alpine | python | node |
+|---|---|---|---|
+| imagen importada | 16,6 | 61,5 | 178 |
+| overlay de una máquina recién arrancada | 8,4 | 11,0 | 8,4 |
+| PSS del VMM en marcha | 32 | 66 | 101 |
+| de eso, caché de página del invitado | 10 | 26 | 62 |
+| `mem.file` de la máquina congelada | 42 | 60 | 94 |
+
+Un dorado de python ocupa 60 MiB y cada copia suya 34 MiB de PSS. Un volumen de 1 GiB recién montado, 48,6 MiB.
+
+Sobraban dos cosas. En disco, casi todo el overlay eran tablas de inodos que el kernel del invitado escribe a cero en segundo plano después de montar (`ext4lazyinit`), y cada bloque escrito ocupa sitio en el fichero disperso. En el volcado, la caché de página del invitado: el apretón con el globo no llegaba a ella, como se explica abajo.
+
+### Lo que entró (PRs)
+
+| PR | qué | antes → después |
+|---|---|---|
+| #355 | overlays, volúmenes y carpetas compartidas se formatean con `mke2fs -E discard`: sobre un fichero disperso el descarte deja ceros, así que mke2fs marca las tablas de inodos como ya puestas a cero y el invitado no tiene nada que escribir | overlay 8,36 → 0,37 MiB (22×); copia `run -from` 8,41 → 0,42; volumen de 1 GiB montado 48,6 → 0,66 (74×); en el Mac, un volumen nuevo 49 → 17 |
+| #356 | el freeze le pide al agente (`POST /drop-caches`, que existía y nadie llamaba) que suelte su caché justo antes de inflar el globo | `mem.file` de node 94 → 41 MiB (2,3×), python 60 → 41, alpine 42 → 40; python con `http.server` corriendo 69 → 61 |
+
+Las dos llevan el commit de Go 1.27.5 de #353, que va primero. Son independientes entre sí y de #349-#352.
+
+En #355 el arranque no cambia, `e2fsck -fn` sale limpio y el sistema de ficheros que ve el invitado es el mismo. La plantilla del overlay se rehace una vez si está hecha a la antigua.
+
+En #356 el apretón ya existía, pero su objetivo deja un colchón de 128 MiB (`balloonSqueezeMarginMiB`). En un invitado de 256 MiB eso es más que la memoria libre de verdad, así que el globo se llenaba de páginas libres y la caché iba entera al volcado. Soltada antes, la recoge el globo y el daemon la perfora. Los detalles:
+
+- Solo en freeze. Al guardar un dorado la caché la comparten todas las copias a través del `mem.file`. Soltarla dejaba el dorado en 45 MiB en vez de 60, pero cada copia subía de 34 a 42 MiB de PSS porque volvía a leer los mismos ficheros en su memoria propia. Desde la segunda copia sale peor, y un test fija que el guardado no la suelta.
+- Ni en los freeze en diferencial, igual que el apretón: lo que suelte el invitado son páginas sucias que se vuelcan igual.
+- Tiene un plazo de 2 s y lee como mucho 4 KiB de respuesta. Si el agente no contesta, es viejo o devuelve basura, el freeze sigue como antes.
+- El agente hace `sync()` antes de soltar, así que lo pendiente del overlay llega al disco antes del volcado.
+
+Ninguna de las dos toca el jailer, verity, el aislamiento, el egress ni los aleatorios por clon.
+
+### Lo que no se cuenta como ganancia
+
+- **El primer proceso nuevo tras el thaw es más lento con #356.** Lee de nuevo desde el disco de la imagen lo que antes venía en el volcado. Primer `exec` de node 76 → 152-180 ms, de python 136-158 → 181 ms. El segundo tarda lo mismo que antes. `drop_caches` solo suelta lo que no está mapeado, así que un servicio que ya corría conserva su código: la primera petición a `http.server` tras el thaw pasa de 16 a 19 ms. `KLING_SQUEEZE_BEFORE_DUMP=0` lo apaga junto con el apretón.
+- **La meta de RAM se cumplió a medias.** Una máquina congelada con mucha caché (node) baja a menos de la mitad. Las que tienen poca, casi nada: alpine 42 → 40. La RAM de una máquina en marcha (PSS) no cambia en esta tanda. El suelo de unos 40 MiB del volcado es estado real del invitado: con `init_on_free=1` no baja.
+- **Disco.** Lo que ocupa una máquina nueva baja más de 20 veces. La imagen y el kernel se comparten entre máquinas y no se tocaron.
+
+### Lo que no funcionó o no se hizo
+
+- **Rootfs por virtio-pmem con DAX.** Quitaría de cada invitado la caché de la imagen: las páginas vendrían de la caché del host, compartida por todas las VMs. En kling-pve Firecracker 1.17 no crea el dispositivo (`KVM_SET_USER_MEMORY_REGION`: EINVAL). Pasa también con `firecracker --no-api` a pelo, en solo lectura o escritura, y con el fichero rellenado a múltiplo de 2 MiB. El i7-8700T tiene 39 bits de dirección física y Firecracker coloca la región de pmem por encima. Hace falta un host con 40 bits o más, y además resolver lo que cambia: se pierde el limitador de E/S del rootfs, el overlay pasa a ser `/dev/vda` (y los volúmenes, que `pkg/guest/volume.go` cuenta desde `vdc`, se mueven), las imágenes con agentes viejos y los caminos de restauración.
+- **Soltar la caché al guardar un dorado.** Medido arriba: peor desde la segunda copia.
+- **`init_on_free=1` en el invitado.** No baja el suelo del volcado.
+- **Esperar tras soltar la caché.** No hace falta: el globo recoge las páginas enseguida.
+- **Mac.** En macOS no se aprieta antes de volcar (el framework repuebla las páginas al desinflar), así que #356 no cambia nada allí. De #355 solo aplica a los volúmenes nuevos (49 → 17 MiB): APFS no perfora con el mke2fs de Homebrew y la plantilla del overlay de `kling up` ya venía sin tablas pendientes.
+
+### Lo siguiente (espacio)
+
+1. **El binario de Firecracker en cada jaula.** El jailer copia 3,6 MiB por máquina, diez veces lo que ocupa ahora su overlay. En una raíz ext4 es una copia de verdad. Con la jaula sobre XFS o btrfs, `copy_file_range` la haría reflink.
+2. **Snapshots de imagen.** El espejo en `cow/bases` duplica el volcado: se estima de 84 a 42 MiB por snapshot de imagen. Sin medir.
+3. **DAX** en un host con 40 bits de dirección física o más.
+4. **`mem.file` comprimido** (zstd) donde no haya reflink. Sin medir.
+5. **RAM en marcha.** Free page reporting o un globo que se infle en reposo. Sin medir.
 
 ## Trampas encontradas
 
@@ -113,3 +175,6 @@ Por ganancia esperada:
 - En `main` también falla de vez en cuando `TestVonBenchConGatewayFalso` (`scripts/`), sin relación con esto.
 - `bench.py` choca con un dorado `b-tpl` que siga vivo con copias: `template rm -f` no lo quita. En el lab se renombró a `b-tplx`.
 - Los tests de `internal/machine` en Linux crean almacenes btrfs de 16 GiB «reservados» en `TMPDIR`. Con un disco al 80 % hay que lanzarlos de pocos en pocos y mirar `df`.
+- `TestVonBenchConGatewayFalso` volvió a fallar en el CI de #355. Pasó al relanzarlo.
+- Los tests de `internal/machine` en Linux `TestVMMNoEscribeUnVolumenRO`, `TestRunFromConPersisteAntesDelVMM` y `TestVMMVivoDeNoEscaneaProcConElSocketRancio` fallan en el CT de kling-pve también en `main`: dependen del entorno.
+- virtio-pmem pide que el fichero mida un múltiplo de 2 MiB. Un `firecracker --no-api` a pelo necesita `"drives": []` en su configuración aunque no tenga discos.
