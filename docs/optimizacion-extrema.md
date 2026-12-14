@@ -51,34 +51,45 @@ Linux, kling-pve, `main` (ba722dfe), N=10, ms. El ruido de disco del lab mueve f
 
 ## Lo que entró (PRs)
 
-| PR | qué | ganancia medida (A/B alternado) |
+Cada PR cumple el mismo listón: la seguridad y la fiabilidad que kindling tiene hoy se mantienen o mejoran. Ser más rápida no basta si empeora alguna en lo más mínimo. Por eso cada una lleva una sección «Guarantees». Ahí dice qué invariante podría tocar (jailer, validación de rutas, permisos, durabilidad, recuperación si el daemon muere, el host se reinicia, el disco se llena o el VMM no muere, carreras y fugas) y por qué se mantiene. También lleva tests de sus caminos de error.
+
+| PR | qué | ganancia medida frente a `main` (A/B alternado, 3 × 10) |
 |---|---|---|
-| #348 | sin fsync de `mem.full` al rehacerlo en el thaw | copia de un dorado: `memory_ms` 24-26 → 11-13; thaw 62-69 → 52-57 ms |
-| #349 | `mem.full` hecho en el freeze, en el almacén CoW, y reutilizado en el thaw con una marca de huella | copia de un dorado: thaw 52-57 → 23-27 ms; thaw hasta exec 63-66 → 32-37 ms; freeze +15 ms; disco: 0 B exclusivos |
+| #349 | `mem.full` hecho en el freeze, en el almacén CoW, y reutilizado en el thaw si casa su huella | copia de un dorado: thaw 67-69 → 25-28 ms (**2,6×**); thaw hasta exec 76-78 → 34-38 ms; freeze +24 ms |
 | #350 | perforar los ceros del volcado en el daemon y no con `fallocate --dig-holes` | paso de perforado 146 → 78 ms por freeze completo, y 146 → 75 ms en el commit de un fork |
-| #351 | el VMM muere en paralelo con el perforado, la precarga y el sello | freeze de una copia de un dorado −27 ms (−20 %); freeze completo −15 ms |
+| #351 | el VMM muere en paralelo con el perforado, la precarga y la memoria de #349; el sello lo sigue esperando | sola: freeze −5 ms en una copia de un dorado y −20 ms en un volcado completo. Con #349 se lleva sus +24 ms |
+| #353 | Go 1.27.5 en CI y releases (GO-2026-7052) | ninguna: sin ella el CI de todas las PRs, y el de `main`, falla en `govulncheck` |
 
-Las cuatro juntas frente a `main`, alternadas en kling-pve (3 rondas × 10, medianas en ms):
+Las tres de código juntas frente a `main`, alternadas en kling-pve (3 rondas × 10, medianas en ms):
 
-| máquina | operación | main | con las 4 | |
+| máquina | operación | main | con las 3 | |
 |---|---|---|---|---|
-| copia de un dorado (`run -from`) | thaw | 82,2 / 77,8 / 76,7 | 26,6 / 26,9 / 24,8 | **3,0×** |
-| | thaw hasta exec | 91,9 / 87,3 / 86,5 | 35,6 / 35,5 / 33,3 | **2,5×** |
-| | freeze | 151 / 164 / 183 | 117 / 118 / 118 | **−29 %** |
-| volcado completo | freeze | 1169 / 1176 / 1097 | 1048 / 1082 / 1118 | −6 % (con el disco cargado) |
-| | thaw | 26,1 / 27,7 / 26,0 | 26,0 / 27,3 / 26,0 | igual |
+| copia de un dorado (`run -from`) | thaw | 56,6 / 64,4 / 67,7 | 25,4 / 26,0 / 27,2 | **2,4×** |
+| | thaw hasta exec | 71,7 / 76,1 / 77,8 | 37,9 / 36,5 / 38,0 | **2,0×** |
+| | freeze | 131 / 128 / 129 | 119 / 127 / 129 | igual |
+| volcado completo | freeze | 625 / 629 / 691 | 542 / 521 / 1044 | −15 % en dos rondas; la tercera es ruido del disco |
+| | thaw | 22,4 / 23,4 / 23,6 | 21,3 / 21,0 / 23,1 | igual |
 
-#349 y #351 tocan el mismo trozo del freeze y chocan al fusionarse. La resolución es dejar la muerte del VMM en segundo plano (#351) y poner la construcción de `mem.full` justo después (#349). La integración local que se midió arriba está hecha así.
+#349 y #351 tocan el mismo trozo del freeze y chocan al fusionarse. La resolución es dejar la muerte del VMM en segundo plano (#351) y poner la construcción de `mem.full` justo después de `borrarMemoriaAlmacen` (#349). La integración que se midió arriba está hecha así.
+
+### Lo que se cambió al revisar las garantías
+
+La primera versión de esta tanda era más rápida y menos segura. Tres cosas no pasaban el listón:
+
+- **#348 (cerrada): quitar el fsync de `mem.full` en el thaw.** Rehacerlo tras un corte es seguro, porque cada thaw lo construye de nuevo. Pero el fsync es lo único que avisa de un error de escritura diferido (EIO). Sin él, si la caché suelta esas páginas, el VMM leería las viejas: memoria del invitado corrupta sin aviso. El fsync se queda. #349 recupera el tiempo de otra forma: construye la memoria, con su fsync, en el freeze.
+- **#351 sellaba antes de ver morir al VMM.** Con la espera después del sello, si el daemon moría en medio quedaba un volcado sellado con su VMM vivo y sin apuntar en `vmm-congelado.pid`. Al reiniciar, reconcile lo habría readoptado como running. Ahora la espera va antes de los permisos, la sincronización y el sello, como cuando iba en serie, y un pánico en la goroutine sale por el freeze en vez de tumbar el daemon. Ganaba 27 ms; sola, ahora gana 5. Hay un test que falla con la versión vieja.
+- **El CI no estaba en verde,** ni siquiera en `main`: `govulncheck` encontró GO-2026-7052 en go1.27.4. #353 sube a go1.27.5, y cada PR lleva ese mismo commit para que su CI pase antes de fusionar #353.
 
 ### Lo que no se cuenta como ganancia
 
-- Parte de la bajada del resync con #349 (17 → 6 ms) sale de tener `mem.full` en la caché de página. Es la misma salvedad que la precarga que ya hacía el freeze con los volcados completos. Un thaw horas después, con la caché vaciada, sigue ahorrándose `memory_ms` (~13 ms) pero no esa parte.
+- Parte de la bajada del resync con #349 (11-16 → 5,5 ms) sale de tener `mem.full` en la caché de página. Es la misma salvedad que la precarga que ya hacía el freeze con los volcados completos. Un thaw horas después, con la caché vaciada, sigue ahorrándose `memory_ms` (~27 ms) pero no esa parte.
 - Una copia congelada pequeña deja en caché su `mem.full` entero, no solo el diff, hasta `soltarRedesDormidas`. Es caché recuperable.
-- Ninguna PR quita trabajo de seguridad. El jailer, la marca y el sello siguen igual. Los permisos de `mem.full` (0640, grupo del VMM, cuota) también. #350 además abre el volcado sin seguir enlaces, cosa que `fallocate` no hacía.
+- Ninguna PR quita trabajo de seguridad. El jailer, la marca y el sello siguen igual. Los permisos de `mem.full` (0640, grupo del VMM, cuota) también. #350 además abre el volcado sin seguir enlaces ni aceptar un segundo enlace duro, cosa que `fallocate` no comprobaba.
 
 ## Lo que no funcionó o no se hizo
 
-- **Precarga síncrona de `mem.full` en el freeze** (primera versión de #349): +35 ms de freeze. En segundo plano, con el turno de `precargasMax`, se queda en +15 ms y el thaw no lo nota.
+- **Precarga síncrona de `mem.full` en el freeze** (primera versión de #349): +35 ms de freeze. En segundo plano, con el turno de `precargasMax`, el thaw no lo nota.
+- **Quitar fsyncs.** Solo se puede si se demuestra que nada los necesita tras un fallo, y eso incluye detectar errores de escritura, no solo sobrevivir a un corte. El de `mem.full` no pasó esa prueba (#348).
 - **Mac.** Ninguna de las cuatro cambia nada en kling-hv (A/B alternado: freeze 71 → 71 ms, thaw 28,9 → 29,2 ms). Allí no hay almacén ni perforado, y matar kling-hv ya cuesta 0 ms. El freeze del Mac es el volcado de kling-hv (43 ms) más el `F_FULLFSYNC` del sello (10-13 ms). Este último es una garantía de durabilidad y no se toca.
 - **Arranque del CLI en Mac.** `kling version` tarda 6 ms frente a los 2,1 de un hola mundo en Go. crypto/x509 enlaza CoreFoundation/Security (~0,9 ms) y los `init` de paquetes suman ~1 ms. Como mucho se rascaría 1 ms de los 5,8 del `exec` por CLI. Por la API, `exec` ya va en 0,32 ms. No se hizo.
 - **Pool de procesos kling-hv precalentados.** Estimado en ~5 ms del thaw, de 28. `sandbox_init` (~9 ms) es seguridad y se queda. Sin hacer.
@@ -89,7 +100,7 @@ Las cuatro juntas frente a `main`, alternadas en kling-pve (3 rondas × 10, medi
 Por ganancia esperada:
 
 1. **Volcado completo en diferencial «contra cero».** El freeze completo es casi todo el volcado de Firecracker (~370 ms de 256 MiB) más el perforado. Con el seguimiento de páginas sucias activo desde el arranque, el primer freeze sería un `SnapshotDiff` sobre un fichero disperso nuevo: ni escritura entera ni perforado. Esperado: 610 → ~150 ms. Antes hay que comprobar que Firecracker marca como sucias las páginas que escribe el propio VMM (carga del kernel, dispositivos), con una prueba de sha256 de la memoria antes y después.
-2. **Copias desde snapshot de imagen en diferencial.** Hoy no se congelan en diff porque su base es una caché que se poda. Fijarla mientras haya copias congeladas daría a estas máquinas lo de #348/#349.
+2. **Copias desde snapshot de imagen en diferencial.** Hoy no se congelan en diff porque su base es una caché que se poda. Fijarla mientras haya copias congeladas daría a estas máquinas lo de #349.
 3. **Pool de VMM ya enjaulados en Linux.** spawn + socket son ~7-8 ms de los ~19 del despertar.
 4. **Arranque en frío hasta exec** (343 ms en Linux, 140 en Mac). Es el arranque del invitado. Faltan su desglose y un init más ligero.
 5. **Espacio.** `mem.file` comprimido o deduplicado entre copias donde no haya reflink, tamaño de imágenes y RAM por VM. No se midió en esta tanda.
@@ -98,6 +109,7 @@ Por ganancia esperada:
 ## Trampas encontradas
 
 - En kling-pve, `/usr/local/lib/kindling/kling-unpack` es un stub de 19 bytes (`exec cat`). Rompe `kling image import` también al daemon de systemd («layer unpacks to …, config says diff_id …»). No se tocó porque es compartido. El daemon privado corre con `KLING_UNPACK=0`.
-- El CI de todas las PRs falla en `govulncheck`: GO-2026-7052 en `net/http` de go1.27.4, arreglado en go1.27.5. Hace falta subir la toolchain y no tiene que ver con estas PRs.
+- `govulncheck` empezó a fallar en todo el repo (también en `main`) por GO-2026-7052 en `net/http` de go1.27.4. Se arregla con go1.27.5 (#353).
+- En `main` también falla de vez en cuando `TestVonBenchConGatewayFalso` (`scripts/`), sin relación con esto.
 - `bench.py` choca con un dorado `b-tpl` que siga vivo con copias: `template rm -f` no lo quita. En el lab se renombró a `b-tplx`.
 - Los tests de `internal/machine` en Linux crean almacenes btrfs de 16 GiB «reservados» en `TMPDIR`. Con un disco al 80 % hay que lanzarlos de pocos en pocos y mirar `df`.
