@@ -228,7 +228,7 @@ func buildShareImage(ctx context.Context, tree, img string, st hostshare.CopySta
 		cctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 		out, err := e2fsCmd(cctx, "mkfs.ext4", "-q", "-F", "-b", "4096", "-I", "256", "-m", "0",
 			"-N", strconv.FormatInt(inodes, 10), "-O", "^has_journal",
-			"-E", "root_owner=0:0,nodiscard", "-L", "kling-share", "-d", tree, tmp).CombinedOutput()
+			"-E", "root_owner=0:0,"+opcionesMkfsNuevo, "-L", "kling-share", "-d", tree, tmp).CombinedOutput()
 		cancel()
 		if err == nil {
 			if err := durable.Renombrar(tmp, img); err != nil {

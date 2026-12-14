@@ -806,10 +806,11 @@ func createVolumeImage(ctx context.Context, path string, sizeMiB int) error {
 	}
 	f.Close()
 
-	// -E nodiscard preserva la dispersión: un volumen de 1 GiB recién creado
-	// ocupa kilobytes en el anfitrión y crece según se usa.
+	// Disperso: un volumen de 1 GiB recién creado ocupa kilobytes en el
+	// anfitrión y crece según se usa. Ni las tablas de inodos ni el journal se
+	// escriben (ver opcionesMkfsNuevoJournal).
 	out, err := e2fsCmd(ctx, "mkfs.ext4",
-		"-q", "-F", "-E", "nodiscard", "-L", "kling-vol", path).CombinedOutput()
+		"-q", "-F", "-E", opcionesMkfsNuevoJournal, "-L", "kling-vol", path).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%v: %s", err, out)
 	}
