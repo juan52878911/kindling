@@ -40,6 +40,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
@@ -537,7 +538,15 @@ func descomprimirVolcado(ctx context.Context, dir string, c *comprimido, memByte
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp.Name(), filepath.Join(dir, "mem.file")); err != nil {
+	// Borrar antes y renombrar a un nombre libre: un rename que pisa otro
+	// fichero hace que ext4 (auto_da_alloc) escriba los datos nuevos en el
+	// siguiente commit del diario, y el fsync del directorio al retirar el
+	// sello lo fuerza justo antes de cargar: +55-70 ms con node en kling-pve.
+	memPath := filepath.Join(dir, "mem.file")
+	if err := os.Remove(memPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.Rename(tmp.Name(), memPath); err != nil {
 		return err
 	}
 	ok = true

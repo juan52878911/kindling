@@ -4105,6 +4105,7 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 		} else if err != nil {
 			return nil, fmt.Errorf("machine %q can't be thawed: decompressing its memory dump: %w", mc.Name, err)
 		}
+		crono.marca(&crono.p.MemoryMS)
 	}
 	// Congelada en diferencial (diff_volcado.go): el VMM carga de un solo
 	// fichero, base + diff, que se construye aquí y vive mientras corra.
@@ -4140,7 +4141,8 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 	// lanza el VMM (ver precargar). Solo las pequeñas: en una grande el
 	// invitado no toca todo al despertar, y leerla entera competiría con el
 	// resto del host por el disco. Y solo si hay turno (precargasMax).
-	if allocatedBytes(memPath) <= precargaMaxBytes {
+	// Una recién descomprimida ya está entera en la caché.
+	if sl.Comprimido == nil && allocatedBytes(memPath) <= precargaMaxBytes {
 		precargarEnFondo(ctxPrecarga, memPath)
 	}
 
