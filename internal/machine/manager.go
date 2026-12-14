@@ -2534,8 +2534,8 @@ func (m *Manager) newOverlay(ctx context.Context, dst string, sizeMiB int) error
 		return createOverlay(ctx, dst, defaultOverlayMiB)
 	}
 	// Sin perder la dispersión (ver copiarDisco): el overlay es disperso y
-	// copiarlo denso destruiría lo que hace que una máquina cueste ~8 MB en vez
-	// de 512.
+	// copiarlo denso destruiría lo que hace que una máquina cueste menos de 1 MB en
+	// vez de 512.
 	out, err := m.copiarOverlay(ctx, m.overlayTemplatePath(), dst)
 	if err != nil {
 		return fmt.Errorf("copying overlay template: %v: %s", err, out)

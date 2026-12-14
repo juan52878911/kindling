@@ -1209,7 +1209,7 @@ por `/sbin/overlay-init` dentro del invitado.
 |---|---|
 | Imagen base `min` (Alpine), compartida | **17 MB**, una vez |
 | Imagen base `default` (Ubuntu), compartida | 386 MB |
-| Por máquina en marcha | **~8 MB** |
+| Por máquina en marcha | **~0,4 MB** (8 MB antes de marcar las tablas de inodos a cero al formatear) |
 | Por máquina `frozen`, imagen `min` | **~35 MB** |
 | Por máquina `frozen`, imagen `default` | ~82 MB |
 
