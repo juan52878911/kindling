@@ -191,7 +191,7 @@ func mcpHeal(args []string) error {
 			nombre = s.Name
 		}
 
-		probeErr := probeHealth(ctx, c, nombre, *wait, *profundo, s.Egress)
+		probeErr := probeHealth(ctx, c, nombre, *wait, *profundo, s.Egress, esServicioMCP(s))
 		// No poder grabar el veredicto se dice y se cuenta, pero NO salta el
 		// resto: antes el `continue` de aquí se saltaba el rotos++ y un
 		// servicio caído acababa en "all healthy" con código 0.

@@ -36,7 +36,7 @@ func mcpIsolation(args []string) error {
 	// ponérsela a una plantilla cualquiera por un nombre mal escrito tiene que
 	// fallar, no "funcionar". Un servicio lleva la etiqueta service (la pone el
 	// import) o, si es de antes, su catálogo.
-	if tools, _ := mcp.ToolsOf(s); s.Service() == "" && len(tools) == 0 {
+	if !esServicioMCP(s) {
 		return fmt.Errorf("%q is not an MCP service (no service label and no catalog): "+
 			"see kling mcp ls", service)
 	}

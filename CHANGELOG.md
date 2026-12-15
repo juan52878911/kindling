@@ -129,6 +129,7 @@ Binaries for every release are on the [Releases](https://github.com/juan52878911
 
 ### Fixed
 
+- `kling mcp health` and `kling-mcp heal` only check that a golden without an MCP service starts, instead of marking it unhealthy every run, and their probe VM is removed when its TTL runs out instead of frozen with a full copy of the disk.
 - the MCP gateway pool owner is a stored id (`-pool-owner` sets it), so changing `-listen` no longer orphans pool machines.
 - kling-sandbox gateway: jS code contexts clear a finished run's timers and end on a failure outside any run.
 - Shared folders: the guest no longer serves stale entries for up to 30 s after the host stops watching a path or a change notification is lost.
