@@ -214,13 +214,16 @@ func TestGuionesIASintaxis(t *testing.T) {
 // máquinas en ficheros de dir/m: una por fichero, con su estado dentro.
 const klingFalsoBanco = `#!/usr/bin/env bash
 D="$KFALSO"; mkdir -p "$D/m"
-maquina() { printf '{"id":"%s0000000000","name":"%s","state":"%s","pid":%d,"thaw_ms":7,"freeze_ms":9,"disk_bytes":1048576}\n' "$1" "$1" "$(cat "$D/m/$1")" "$$"; }
+maquina() { printf '{"id":"%s0000000000","name":"%s","state":"%s","pid":%d,"thaw_ms":7,"freeze_ms":9,"disk_bytes":1048576}\n' "$1" "$1" "${2:-$(cat "$D/m/$1")}" "$$"; }
 nombre() { while [ $# -gt 0 ]; do [ "$1" = -name ] && { echo "$2"; return; }; shift; done; }
 case "$1 $2" in
 "snapshots -json") echo '[{"name":"von-falso","image":"img","vcpus":2,"mem_mib":512,"mem_bytes":536870912,"disk_bytes":600000000,"labels":{"von.model":"falso:q8_0","kling.ports":"8000"}}]' ;;
 "status -v") echo '{"backend":"falso"}' ;;
 "image ls") echo '[{"name":"img","disk_bytes":1048576}]' ;;
-"ps -a") printf '['; s=""; for f in "$D"/m/*; do [ -e "$f" ] || continue; printf '%s' "$s"; maquina "$(basename "$f")"; s=,; done; echo ']' ;;
+"ps -a") printf '['; s=""; for f in "$D"/m/*; do
+    # el segador del gateway falso puede borrar el fichero entre el glob y la lectura: sin estado, la máquina ya no existe
+    [ -s "$f" ] || continue; e="$(cat "$f" 2>/dev/null)"; [ -n "$e" ] || continue
+    printf '%s' "$s"; maquina "$(basename "$f")" "$e"; s=,; done; echo ']' ;;
 "top -json") # las máquinas que casan con KFALSO_DISCO (patrón de case) leyeron 4096 bytes de disco; el resto, 0
   printf '{"available_mib":1000,"machines":['; s=""; for f in "$D"/m/*; do [ -e "$f" ] || continue; [ "$(cat "$f")" = running ] || continue
     n=$(basename "$f"); dr=0; [ -n "${KFALSO_DISCO:-}" ] && case $n in $KFALSO_DISCO) dr=4096 ;; esac
@@ -368,7 +371,10 @@ def estado(r):
     except OSError:
         return None
 def poner(r, e):
-    open(os.path.join(D, r), "w").write(e + "\n")
+    # atómico (temporal oculto + rename): un lector nunca ve el fichero a medio escribir
+    t = os.path.join(D, ".%s.tmp" % r)
+    open(t, "w").write(e + "\n")
+    os.replace(t, os.path.join(D, r))
 def mias():
     return sorted(f for f in os.listdir(D) if f.startswith(pref))
 def tomar():

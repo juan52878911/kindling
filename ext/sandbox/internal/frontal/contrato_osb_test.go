@@ -160,7 +160,10 @@ func ponerOSB(t *testing.T, f *falso) {
 			close(p.fin)
 		}()
 		t.Cleanup(func() { _ = c.Process.Kill(); <-p.fin })
-		writeJSON(w, 201, p.info)
+		mu.Lock()
+		info := p.info // copia bajo el cerrojo: la goroutine de arriba escribe p.info
+		mu.Unlock()
+		writeJSON(w, 201, info)
 	})
 	m.HandleFunc("GET /machines/{ref}/processes/{pid}", func(w http.ResponseWriter, r *http.Request) {
 		pid, _ := strconv.Atoi(r.PathValue("pid"))

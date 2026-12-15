@@ -2,7 +2,10 @@ package machine
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"log"
+	"net/http"
 	"os"
 	"time"
 
@@ -34,6 +37,68 @@ import (
 // compartido no llega a existir. Solo en Firecracker: en macOS el framework
 // vuelve a poblar las páginas al desinflar (ver squeezeLocked) y el volcado
 // no se perfora. KLING_SQUEEZE_BEFORE_DUMP=0 lo apaga.
+//
+// Antes de congelar (no de guardar un dorado) se le pide además al agente que
+// suelte su caché de página: ver soltarCacheInvitado.
+
+// plazoSoltarCache acota lo que se espera al agente (sync y drop_caches). Si
+// no contesta a tiempo, el volcado sigue: lo que suelte después se pierde
+// para este volcado y nada más. Variable para los tests.
+var plazoSoltarCache = 2 * time.Second
+
+// soltarCacheInvitado pide al agente de mc (POST /drop-caches) que suelte su
+// caché de página limpia. Va justo antes del apretón de un freeze.
+//
+// El apretón solo no la alcanzaba: el objetivo deja un colchón de
+// balloonSqueezeMarginMiB, que en un invitado pequeño es más que lo que tiene
+// libre de verdad, así que el globo se llenaba de páginas libres y la caché
+// iba entera al volcado (256 MiB con node: 94 MiB de volcado, 62 de caché).
+// Soltada antes, el globo se lleva esas páginas y el volcado las perfora:
+// 41 MiB.
+//
+// drop_caches solo suelta lo que no está mapeado: el código de los procesos
+// vivos sigue en memoria. Lo que un proceso NUEVO lea tras el thaw vuelve a
+// entrar desde el disco de la imagen (medido: el primer exec de node tras el
+// thaw, 76 → 152-180 ms; el segundo, igual que antes; la primera petición a
+// un servidor que ya corría, 16 → 19 ms).
+//
+// No al guardar un dorado: ahí la caché la comparten todas las copias a
+// través del mem.file, y soltarla hace que cada copia la vuelva a leer en su
+// memoria propia (medido: dorado 60 → 45 MiB, cada copia 34 → 42 MiB de PSS).
+//
+// Devuelve los MiB que bajó Cached según el agente; 0 si no hay agente, no
+// conoce la ruta o no contesta. Nunca falla: es una ayuda al volcado, no un
+// paso de él.
+func soltarCacheInvitado(ctx context.Context, mc *api.Machine) int {
+	if !mc.Reachable() {
+		return 0
+	}
+	ctx, cancel := context.WithTimeout(ctx, plazoSoltarCache)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+mc.Addr(api.GuestPort)+api.GuestDropCachesPath, nil)
+	if err != nil {
+		return 0
+	}
+	resp, err := listoClient.Do(req)
+	if err != nil {
+		return 0
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0
+	}
+	var r api.GuestDropCaches
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&r); err != nil {
+		return 0
+	}
+	return max(r.CachedBeforeMiB-r.CachedAfterMiB, 0)
+}
+
+// apretonVolcadoApagado: en esta plataforma no se aprieta antes de volcar, o
+// KLING_SQUEEZE_BEFORE_DUMP=0 lo apaga. Vale también para soltar la caché.
+func apretonVolcadoApagado() bool {
+	return globoSinEstadisticas || os.Getenv("KLING_SQUEEZE_BEFORE_DUMP") == "0"
+}
 
 // plazoApretonVolcado acota lo que se espera al driver del invitado: un
 // freeze tarda ~2 s y no debe doblarse por un invitado que no coopera.
@@ -43,7 +108,7 @@ const plazoApretonVolcado = 2 * time.Second
 // no había globo, no había nada que reclamar o está apagado. Nunca falla: un
 // volcado sin apretón es el de siempre.
 func apretarAntesDeVolcar(ctx context.Context, c *fc.Client, mc *api.Machine) int {
-	if globoSinEstadisticas || os.Getenv("KLING_SQUEEZE_BEFORE_DUMP") == "0" {
+	if apretonVolcadoApagado() {
 		return 0
 	}
 	// Con un informe recién pedido, y de vuelta al ritmo de reposo antes de

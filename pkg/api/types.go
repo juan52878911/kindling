@@ -336,7 +336,8 @@ type WakePhases struct {
 	// copias de un dorado, y solo si ese espejo aún no estaba hecho.
 	MirrorMS float64 `json:"mirror_ms,omitempty"`
 	// MemoryMS es el resto de construir esa memoria: clonar el espejo (o
-	// copiar la base, sin almacén) y escribirle encima el diferencial.
+	// copiar la base, sin almacén) y escribirle encima el diferencial. En
+	// una máquina con el volcado comprimido, descomprimirlo.
 	MemoryMS float64 `json:"memory_ms,omitempty"`
 	// NetMS es montar (o comprobar) el namespace, el veth, el tap y las reglas.
 	NetMS float64 `json:"net_ms"`

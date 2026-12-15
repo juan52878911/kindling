@@ -224,3 +224,12 @@ func esModeloIA(s *api.Snapshot) bool {
 	}
 	return false
 }
+
+// esServicioMCP dice si un snapshot es un servidor MCP: lleva la etiqueta
+// service (la pone el import) o, si es de antes, su catálogo. Un dorado sin
+// nada de eso (el de un trabajador de delega, una plantilla de kling save) no
+// abre ningún puerto MCP.
+func esServicioMCP(s *api.Snapshot) bool {
+	tools, _ := mcp.ToolsOf(s)
+	return s.Service() != "" || len(tools) > 0
+}
