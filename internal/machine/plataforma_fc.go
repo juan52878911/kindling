@@ -323,9 +323,49 @@ func clonarDisco(ctx context.Context, src, dst string, antesDeCopiar func() erro
 }
 
 // perforarHuecos devuelve al disco las páginas a cero de un volcado de
-// memoria (ver Freeze).
+// memoria (ver Freeze), como `fallocate --dig-holes` pero en el propio
+// daemon: lee lo asignado de trozo en trozo y perfora cada tirada de
+// páginas a cero de una vez (perforarCeros, lo mismo que paseUnico con los
+// dorados). Medido en un volcado de 256 MiB: 130-146 ms con fallocate. Y
+// abre el fichero sin seguir enlaces (abrirPropio): el directorio es del VMM.
 func perforarHuecos(ctx context.Context, path string) ([]byte, error) {
-	return exec.CommandContext(ctx, "fallocate", "--dig-holes", path).CombinedOutput()
+	f, err := abrirPropio(path, os.O_RDWR)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	tam := fi.Size()
+	buf := make([]byte, 4<<20)
+	for off := int64(0); off < tam; {
+		d, h := siguientesDatos(f, off, tam)
+		if d >= tam {
+			break
+		}
+		for p := d; p < h; {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			k, err := f.ReadAt(buf[:min(int64(len(buf)), h-p)], p)
+			if k > 0 {
+				if perr := perforarCeros(f, p, buf[:k], perforarRango); perr != nil {
+					return nil, perr
+				}
+				p += int64(k)
+			}
+			if err == io.EOF || k <= 0 {
+				break
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+		off = h
+	}
+	return nil, nil
 }
 
 // e2fsCmd prepara una orden de e2fsprogs. En Linux van por el PATH, como

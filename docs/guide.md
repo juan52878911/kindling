@@ -1149,7 +1149,7 @@ they cost 386 MB + 25 MB.
 is a file. Its cost is disk, not memory.
 
 Firecracker dumps the entire memory when freezing, but most of it is zeroed pages.
-kindling punches them out with `fallocate --dig-holes`: the kernel returns zeros when
+kindling punches them out (what `fallocate --dig-holes` does): the kernel returns zeros when
 reading a hole, which is exactly what was there, so the restore never notices.
 
 **256 MB → 81 MB, and `thaw` still takes milliseconds.**
