@@ -3236,27 +3236,48 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	// ese VMM es de este freeze: se apunta para que Thaw no lo tome por uno
 	// suyo y lo readopte (vmmDeCongelado).
 	traza.paso("jail+diff")
-	if pidViejo := mc.PID; !m.killPaused(mc.ID) && pidViejo > 0 {
-		m.apuntarVMMDeCongelado(mc.ID, pidViejo)
-	}
-	// Si despertó de un diferencial, el VMM mapeaba mem.full (base + diff):
-	// muerto el VMM no lo lee nadie. Un freeze diferencial ya lo retiró al
-	// fundir; uno completo (tras un commit, con el diff apagado o sin base) lo
-	// dejaría ahí, y son GiB por copia dormida en ext4.
-	_ = os.Remove(filepath.Join(dir, memFull))
-	m.borrarMemoriaAlmacen(mc.ID)
-	// El chroot del jail ya no sirve: se borra aquí, en segundo plano del
-	// despertar, y no al principio del siguiente thaw (3,3 ms medidos ahí).
-	if jailed {
-		if err := m.borrarJail(mc.ID); err != nil {
-			log.Printf("warning: %v", err)
+	//
+	// Su muerte, el chroot y el cgroup van en paralelo con el perforado, la
+	// precarga y el hash del kernel, que no la necesitan: los ficheros
+	// salieron de la jaula por rename. Freeze la espera (esperarMuerte) antes
+	// de tocar los permisos, la sincronización y el sello del volcado, así que
+	// en disco nunca hay un volcado sellado con su VMM vivo sin apuntar, ni
+	// "hecho" antes de devolver la RAM: lo mismo que cuando iba en serie.
+	muerto := make(chan struct{})
+	var panicMuerte any
+	esperarMuerte := func() {
+		<-muerto
+		if panicMuerte != nil {
+			panic(panicMuerte)
 		}
 	}
-	// La red se queda montada: Thaw la reutiliza (ver red.go), y el vigilante
-	// la desmonta si la máquina pasa mucho tiempo congelada. El cgroup no hace
-	// nada sin proceso; Thaw lo recrea.
-	m.releaseCPU(mc.ID)
-	traza.paso("matar-vmm")
+	go func() {
+		// Un pánico aquí sube a la goroutine del freeze, como cuando esto
+		// iba en serie, y no tumba el daemon por ir en otra.
+		defer close(muerto)
+		defer func() { panicMuerte = recover() }()
+		if pidViejo := mc.PID; !m.killPaused(mc.ID) && pidViejo > 0 {
+			m.apuntarVMMDeCongelado(mc.ID, pidViejo)
+		}
+		// El chroot del jail ya no sirve: se borra aquí, en segundo plano del
+		// despertar, y no al principio del siguiente thaw (3,3 ms medidos ahí).
+		if jailed {
+			if err := m.borrarJail(mc.ID); err != nil {
+				log.Printf("warning: %v", err)
+			}
+		}
+		// La red se queda montada: Thaw la reutiliza (ver red.go), y el
+		// vigilante la desmonta si la máquina pasa mucho tiempo congelada. El
+		// cgroup no hace nada sin proceso; Thaw lo recrea.
+		m.releaseCPU(mc.ID)
+	}()
+	// Si despertó de un diferencial, el VMM mapeaba mem.full (base + diff):
+	// muerto el VMM no lo lee nadie, y mientras muere lo sigue mapeando por el
+	// inodo. Un freeze diferencial ya lo retiró al fundir; uno completo (tras
+	// un commit, con el diff apagado o sin base) lo dejaría ahí, y son GiB por
+	// copia dormida en ext4.
+	_ = os.Remove(filepath.Join(dir, memFull))
+	m.borrarMemoriaAlmacen(mc.ID)
 	// La memoria que cargará el siguiente thaw, ya hecha (con el almacén):
 	// construirla aquí corre en segundo plano del despertar.
 	full := ""
@@ -3322,6 +3343,9 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	if kerr != nil {
 		log.Printf("warning: %s: could not hash the kernel for the seal: %v", mc.Name, kerr)
 	}
+	traza.paso("hash-kernel")
+	esperarMuerte()
+	traza.paso("esperar-vmm")
 	cerrarVolcado(dir)
 	base := ""
 	if enDiff {
