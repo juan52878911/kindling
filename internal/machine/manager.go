@@ -394,6 +394,9 @@ type Manager struct {
 	// templateMu serializa la construcción de la plantilla de overlay: dos
 	// arranques a la vez sobre un host limpio la formatearían por duplicado.
 	templateMu sync.Mutex
+	// plantillaRevisada: la plantilla de overlay ya se comprobó (o se hizo)
+	// con las tablas de inodos marcadas a cero. Bajo templateMu.
+	plantillaRevisada bool
 
 	// launchGate acota cuántas microVMs ENCIENDEN a la vez. Ver launch.go: una
 	// tormenta de arranques simultáneos —todos creando vCPU y mapeando memoria en
@@ -2485,7 +2488,18 @@ func (m *Manager) ensureOverlayTemplate(ctx context.Context) error {
 
 	path := m.overlayTemplatePath()
 	if _, err := os.Stat(path); err == nil {
-		return nil
+		if m.plantillaRevisada {
+			return nil
+		}
+		// Una plantilla de antes de opcionesMkfsNuevo hace que cada invitado
+		// escriba 8 MiB de tablas de inodos en su overlay: se rehace una vez.
+		// Si no se puede leer se deja como está, que arranca igual.
+		viejas, err := tablasSinCerar(path)
+		if err != nil || !viejas {
+			m.plantillaRevisada = true
+			return nil
+		}
+		log.Printf("overlay template has lazily initialised inode tables: rebuilding it")
 	}
 	tmp := path + ".tmp"
 	_ = os.Remove(tmp)
@@ -2497,6 +2511,7 @@ func (m *Manager) ensureOverlayTemplate(ctx context.Context) error {
 		_ = os.Remove(tmp)
 		return err
 	}
+	m.plantillaRevisada = true
 	return nil
 }
 
@@ -2519,8 +2534,8 @@ func (m *Manager) newOverlay(ctx context.Context, dst string, sizeMiB int) error
 		return createOverlay(ctx, dst, defaultOverlayMiB)
 	}
 	// Sin perder la dispersión (ver copiarDisco): el overlay es disperso y
-	// copiarlo denso destruiría lo que hace que una máquina cueste ~8 MB en vez
-	// de 512.
+	// copiarlo denso destruiría lo que hace que una máquina cueste menos de 1 MB en
+	// vez de 512.
 	out, err := m.copiarOverlay(ctx, m.overlayTemplatePath(), dst)
 	if err != nil {
 		return fmt.Errorf("copying overlay template: %v: %s", err, out)
@@ -2539,9 +2554,10 @@ func createOverlay(ctx context.Context, path string, sizeMiB int) error {
 	}
 	f.Close()
 
-	// -E nodiscard evita que mke2fs escriba ceros y destruya la dispersión.
+	// -E discard: las tablas de inodos quedan marcadas a cero sin escribirlas
+	// (ver opcionesMkfsNuevo), y el invitado no las rellena al montar.
 	out, err := e2fsCmd(ctx, "mkfs.ext4",
-		"-q", "-F", "-O", "^has_journal", "-E", "nodiscard", path).CombinedOutput()
+		"-q", "-F", "-O", "^has_journal", "-E", opcionesMkfsNuevo, path).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("formatting overlay: %v: %s", err, out)
 	}

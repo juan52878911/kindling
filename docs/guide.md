@@ -1138,7 +1138,7 @@ Each machine only carries its own sparse overlay, mounted with overlayfs by
 |---|---|
 | Base image `min` (Alpine), shared | **17 MB**, once |
 | Base image `default` (Ubuntu), shared | 386 MB |
-| Per running machine | **~8 MB** |
+| Per running machine | **~0.4 MB** (8 MB before the inode tables were zeroed at format time) |
 | Per `frozen` machine, `min` image | **~35 MB** |
 | Per `frozen` machine, `default` image | ~82 MB |
 

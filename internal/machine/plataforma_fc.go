@@ -191,7 +191,7 @@ func (m *Manager) abrirReenvios(ctx context.Context, c *fc.Client, id string) er
 
 // copiarDisco copia un disco conservando su dispersión. --sparse=always: el
 // overlay es disperso y copiarlo denso destruiría lo que hace que una máquina
-// cueste ~8 MB en vez de 512.
+// cueste menos de 1 MB en vez de 512.
 //
 // En proceso, con SEEK_DATA/SEEK_HOLE y copy_file_range, vía io.CopyN (sin lanzar cp, que en
 // el modo "copy" es un proceso por máquina creada); si algo falla, cp.
