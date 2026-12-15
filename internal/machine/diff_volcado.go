@@ -37,10 +37,12 @@ package machine
 // congelan como siempre.
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -174,6 +176,11 @@ func aplicarDiff(ctx context.Context, diffPath, dstPath string) error {
 		}
 		off = fin
 	}
+	// El fsync se queda aunque mem.full no tenga que sobrevivir a un corte:
+	// es lo único que dice si la escritura llegó al disco. Un error de
+	// escritura diferido (EIO) sin él no se ve, y si la caché suelta esas
+	// páginas el VMM leería las viejas: memoria del invitado corrupta sin
+	// aviso.
 	return out.Sync()
 }
 
@@ -291,6 +298,85 @@ func (m *Manager) prepararMemoriaDesdeDiff(ctx context.Context, mc *api.Machine,
 		return "", fmt.Errorf("applying the diff onto the golden memory: %w", err)
 	}
 	return full, nil
+}
+
+// materializarFull construye al congelar, en el almacén, la memoria que
+// cargará el siguiente thaw (base + diff), para que el despertar no la
+// rehaga. Solo con el almacén: allí es un clon que comparte los bloques con
+// el espejo del dorado y con el diff, sin disco de más. Devuelve su ruta en
+// el almacén, o "" si no se hizo (el thaw la construye como siempre).
+func (m *Manager) materializarFull(ctx context.Context, mc *api.Machine, dir string) string {
+	if m.alm == nil || m.cow.actual() != cowModoStore {
+		return ""
+	}
+	acum, err := m.fuenteDiff(mc.ID, dir)
+	if err != nil {
+		return ""
+	}
+	snap := filepath.Base(filepath.Dir(mc.DiffBase))
+	ruta, err := m.alm.memoriaInstancia(ctx, snap, mc.DiffBase, acum, mc.ID, m.cow.gibs(), nil)
+	if err == nil {
+		var h string
+		if h, err = huellaFull(ruta, acum, mc.DiffBase); err == nil {
+			if err = m.alm.marcarFullListo(mc.ID, h); err == nil {
+				return ruta
+			}
+		}
+		m.alm.borrarMemoriaInstancia(mc.ID)
+	}
+	log.Printf("warning: freeze %s: could not build its memory for the next thaw ahead of time: %v", mc.Name, err)
+	return ""
+}
+
+// fullDeCongelar enlaza dir/mem.full a la memoria que dejó el freeze
+// (materializarFull) si sigue siendo la de este volcado, y devuelve el
+// enlace; "" si no la hay o no casa, y entonces se construye como siempre.
+func (m *Manager) fullDeCongelar(mc *api.Machine, dir, base string) string {
+	if m.alm == nil || m.cow.actual() != cowModoStore || nombreSeguro(mc.ID) != nil {
+		return ""
+	}
+	acum, err := m.fuenteDiff(mc.ID, dir)
+	if err != nil {
+		return ""
+	}
+	ruta := filepath.Join(m.alm.dirInstancia(mc.ID), memFull)
+	h, err := huellaFull(ruta, acum, base)
+	if err != nil || !m.alm.tomarFullListo(mc.ID, h) {
+		return ""
+	}
+	enlace := filepath.Join(dir, memFull)
+	_ = os.Remove(enlace)
+	if err := os.Symlink(ruta, enlace); err != nil {
+		return ""
+	}
+	return enlace
+}
+
+// rutaArranque cambia en cada arranque del host. Variable para los tests.
+var rutaArranque = "/proc/sys/kernel/random/boot_id"
+
+// huellaFull identifica la memoria construida y aquello de lo que sale: el
+// arranque del host (tras un corte, lo no sincronizado puede faltar) y
+// dispositivo, inodo, tamaño y mtime de la memoria, del diff acumulado y de
+// la base. Si cualquiera cambió entre el freeze y el thaw, no casa.
+func huellaFull(full, acum, base string) (string, error) {
+	arranque, err := os.ReadFile(rutaArranque)
+	if err != nil {
+		return "", err
+	}
+	h := string(bytes.TrimSpace(arranque))
+	for _, p := range []string{full, acum, base} {
+		fi, err := os.Stat(p)
+		if err != nil {
+			return "", err
+		}
+		st, ok := fi.Sys().(*syscall.Stat_t)
+		if !ok {
+			return "", fmt.Errorf("%s: no inode information", p)
+		}
+		h += fmt.Sprintf(" %s:%d:%d:%d:%d", p, uint64(st.Dev), uint64(st.Ino), fi.Size(), fi.ModTime().UnixNano())
+	}
+	return h, nil
 }
 
 // copiarFicheroDisperso es copiarDisperso entre rutas: dst nace (O_EXCL).

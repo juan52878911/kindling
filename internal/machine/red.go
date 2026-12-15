@@ -331,6 +331,9 @@ func (m *Manager) soltarRedesDormidas() {
 			m.desmontarRed(knet.Plan(c.index, c.id), c.id)
 			// Y su memoria, que Freeze dejó en la caché si era pequeña.
 			dropCache(filepath.Join(m.dir(c.id), "mem.file"))
+			if m.alm != nil && nombreSeguro(c.id) == nil {
+				dropCache(filepath.Join(m.alm.dirInstancia(c.id), memFull))
+			}
 		}
 		unlock()
 	}

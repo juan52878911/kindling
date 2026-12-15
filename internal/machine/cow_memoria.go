@@ -277,6 +277,7 @@ func (a *almacenCoW) borrarMemoriaInstancia(id string) {
 		return
 	}
 	d := a.dirInstancia(id)
+	_ = os.Remove(filepath.Join(d, marcaFullListo))
 	if err := os.Remove(filepath.Join(d, memFull)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		log.Printf("warning: copy-on-write store: removing the memory of %s: %v", shortID(id), err)
 	}
@@ -285,6 +286,49 @@ func (a *almacenCoW) borrarMemoriaInstancia(id string) {
 			a.rmdirInstancia(d)
 		}
 	}
+}
+
+// marcaFullListo, junto a la memoria de una copia en el almacén, dice que
+// la construyó entera un freeze y de qué volcado sale (huellaFull). Va en el
+// almacén y no en machines/<id>, que es del VMM.
+const marcaFullListo = "mem.full.listo"
+
+// marcarFullListo apunta que la memoria de la copia id está completa y sale
+// de huella. Se escribe aparte y se renombra: o está entera o no está.
+func (a *almacenCoW) marcarFullListo(id, huella string) error {
+	if err := nombreSeguro(id); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.montado {
+		return errors.New("the store is not mounted")
+	}
+	marca := filepath.Join(a.dirInstancia(id), marcaFullListo)
+	tmp := marca + ".tmp"
+	if err := os.WriteFile(tmp, []byte(huella), 0o600); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, marca)
+}
+
+// tomarFullListo dice si la memoria de la copia id la dejó entera un freeze
+// a partir de huella, y retira la marca: la memoria pasa a ser la de este
+// thaw, y el siguiente freeze la rehace.
+func (a *almacenCoW) tomarFullListo(id, huella string) bool {
+	if nombreSeguro(id) != nil {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.montado {
+		return false
+	}
+	marca := filepath.Join(a.dirInstancia(id), marcaFullListo)
+	b, err := os.ReadFile(marca)
+	_ = os.Remove(marca)
+	return err == nil && huella != "" && string(b) == huella
 }
 
 // memoriaEnAlmacen deja en machines/<id>/mem.full un enlace absoluto a la
