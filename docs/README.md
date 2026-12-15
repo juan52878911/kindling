@@ -74,6 +74,7 @@ Los que no entran en una sección de arriba:
 | [`imagenes-amd64.md`](imagenes-amd64.md) | Imágenes solo-amd64 en un anfitrión arm64 |
 | [`vz-mac-prototipo.md`](vz-mac-prototipo.md) · [`proxy-macos-separado.md`](proxy-macos-separado.md) | El prototipo de `vz` en Mac y el proxy de credenciales en un proceso aparte |
 | [`von-cpu.md`](von-cpu.md) | VON en CPU: qué lo hizo más rápido y qué no |
+| [`optimizacion-extrema.md`](optimizacion-extrema.md) | Rondas de optimización de freeze y thaw: líneas base, cada cambio medido en A/B y qué garantías conserva |
 | [`benchmarks.md`](benchmarks.md) | Cada cifra medida, con su hardware y el script que la reproduce, y la comparación con OpenSandbox con sus salvedades (en inglés) |
 | [`ai-gateway.md`](ai-gateway.md) | El gateway de IA (`kling ai`): muchos modelos listos, ninguno encendido 24/7 |
 | [`chispa-serverless.md`](chispa-serverless.md) | Chispa serverless: una tarea, un dorado, cero coste ocioso |
