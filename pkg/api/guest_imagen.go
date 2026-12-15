@@ -43,3 +43,8 @@ type GuestStart struct {
 	Env map[string]string `json:"env,omitempty"`
 	Cmd *MachineCmd       `json:"cmd,omitempty"`
 }
+
+// FreePageOrderBootParam (kling.freeorder=N): el tamaño, 2^N páginas, de los
+// bloques libres de los que el invitado avisa al host (free page reporting).
+// Sin él, el del kernel. El porqué, en internal/machine/globo_informe.go.
+const FreePageOrderBootParam = "kling.freeorder"

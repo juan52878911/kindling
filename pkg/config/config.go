@@ -202,10 +202,10 @@ type Daemon struct {
 	// KLING_MEMORY_PRESSURE lo sustituye. Ver docs/mac.md.
 	MemoryPressure string `json:"memory_pressure,omitempty"`
 
-	// IdleReclaim saca de la RAM del host lo que tienen las máquinas que
-	// llevan un rato quietas, sin pararlas: "auto" (vacío: solo si la swap
-	// del host es zram, que no llega a disco), "on" (con la swap que haya) u
-	// "off". Solo Linux. KLING_IDLE_RECLAIM lo sustituye. Ver
+	// IdleReclaim devuelve al host la RAM de las máquinas que llevan un rato
+	// quietas, sin pararlas: "auto" (vacío: la caché de página del invitado, y
+	// el resto a la swap del host solo si es zram, que no llega a disco), "on"
+	// (a la swap que haya) u "off". KLING_IDLE_RECLAIM lo sustituye. Ver
 	// docs/densidad-zram.md.
 	IdleReclaim string `json:"idle_reclaim,omitempty"`
 

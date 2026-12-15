@@ -34,6 +34,7 @@ var knownBootParams = map[string]bool{
 	api.VolumeWaitBootParam:    true,
 	api.ShareWaitBootParam:     true,
 	api.ImageSnapshotBootParam: true,
+	api.FreePageOrderBootParam: true,
 	"kling.layer":              true,
 	vsockBootParam:             true,
 	netBootParam:               true,

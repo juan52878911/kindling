@@ -182,6 +182,7 @@ func newAgent(diferido bool) (*Agent, error) {
 	a := &Agent{Reaper: DefaultReaper, Volumes: volumeState, diferido: diferido}
 	go a.Reaper.Run()
 	ajustarLimiteMemoria()
+	ajustarInformeLibres(cmdlineParams().values[api.FreePageOrderBootParam])
 
 	// La red (kling.net=) antes que la ruta de MMDS, que cuelga de eth0, y sin
 	// diferir: el daemon habla con el agente por ella. Sin parámetro, la puso el

@@ -8,19 +8,35 @@ package machine
 // mientras no la usen, pero el host no lo sabe: solo lo reclama cuando ya va
 // justo, y entonces lo hace deprisa y a costa de quien esté trabajando.
 //
-// Con daemon.idle_reclaim, el vigilante pide al kernel (memory.reclaim del
-// cgroup de la máquina) que saque de RAM lo que tenga una máquina que lleva
-// IdleAfter quieta. La máquina no se para ni se entera: lo que vuelva a tocar
-// vuelve solo, por un fallo de página. Lo anónimo va a la swap del host, con el
-// tope que su cgroup ya tiene (memory.swap.max); las páginas limpias del dorado
-// que comparte con otras copias no se sueltan, porque siguen mapeadas en ellas.
+// Con daemon.idle_reclaim, el vigilante actúa sobre una máquina que lleva
+// IdleAfter quieta, en dos pasos. La máquina no se para ni se entera.
+//
+//  1. LA CACHÉ DEL INVITADO. Es casi todo lo que se puede recuperar (node
+//     recién usado: 73 MiB propios, 66 de ellos caché de su disco) y está
+//     repetida: el host tiene esos mismos ficheros en la suya. Se le pide al
+//     agente que la suelte (soltarCacheInvitado) y el informe de páginas libres
+//     del globo devuelve esas páginas al host (globo_informe.go). No usa
+//     swap ni escribe nada en ningún sitio: lo que haga falta se vuelve a
+//     leer de la imagen.
+//
+//     Salvo en la copia de un dorado que conserva más memoria de él que suya:
+//     ahí la caché la comparten todas las copias, y soltarla haría que cada una
+//     la leyera otra vez en memoria propia (medido con node: 20 MiB por copia
+//     con la caché del dorado y 71 sin ella).
+//  2. EL RESTO, A LA SWAP DEL HOST. En la vuelta siguiente, y solo si el modo y
+//     la swap del host lo permiten, se pide al kernel (memory.reclaim del
+//     cgroup de la máquina) que saque de RAM lo que quede: montones de
+//     procesos, kernel del invitado, el propio VMM. Vuelve solo, por un fallo
+//     de página, con el tope que su cgroup ya tiene (memory.swap.max); las
+//     páginas limpias del dorado se releen del mem.file si hacen falta.
 //
 // QUIETA es más estricto que "sin peticiones": sin nada en curso por el daemon
 // (exec, shell, ficheros, sesiones) y con el VMM gastando menos de cpuOciosaPct
-// de un núcleo en TODAS las vueltas desde hace IdleAfter. Así vale también para
-// las que publican puertos, cuyo tráfico el daemon no ve.
+// de un núcleo en TODAS las vueltas desde hace IdleAfter. Una con un puerto
+// publicado y poco tráfico cuenta como quieta: no se para, y lo que se le quita
+// vuelve solo.
 //
-// POR QUÉ "auto" NO LO ENCIENDE CON SWAP EN DISCO. La memoria del invitado
+// POR QUÉ "auto" NO DA EL SEGUNDO PASO CON SWAP EN DISCO. La memoria del invitado
 // puede llevar secretos, y en un disco sin cifrar sobrevivirían al apagado. El
 // host ya puede llevarla ahí bajo presión (SECURITY.md), pero hacerlo por
 // costumbre es otra cosa y lo decide quien administra el host ("on"). Con zram
@@ -52,6 +68,14 @@ const (
 	// como espera por memoria en el PSI del host, que es lo que miran la
 	// admisión y la reacción a la presión.
 	reclamoPorVuelta = 4
+	// reclamoCacheMinMiB es lo que tiene que haber crecido la memoria propia
+	// de una máquina desde la última vez para volver a soltarle la caché: con
+	// menos no compensa lo que tardará en leerla otra vez.
+	reclamoCacheMinMiB = 12
+	// esperaInforme es lo que se le da al invitado para avisar de lo que quedó
+	// libre: el kernel informa de 1/16 de la lista cada 2 s. Antes de eso, el
+	// segundo paso mandaría a la swap páginas que no son de nadie.
+	esperaInforme = 40 * time.Second
 	// reclamoSwapMaxPct: con la swap del host más llena que esto no se le
 	// manda más. Lo que queda es para cuando el host lo necesite de verdad.
 	reclamoSwapMaxPct = 50
@@ -63,12 +87,27 @@ type IdleReclaimConfig struct {
 	IdleAfter time.Duration // 0 = reclamoOciosaDef
 }
 
+// pasoReclamo es por dónde va una máquina en su quietud.
+type pasoReclamo int
+
+const (
+	pasoNada   pasoReclamo = iota
+	pasoCache              // se le pidió soltar la caché
+	pasoMedida             // no hacía falta, o ya se midió lo que le quedó
+	pasoSwap               // se mandó el resto a la swap
+)
+
 // quietud es lo que el reclamo sabe de una máquina.
 type quietud struct {
 	cpu   time.Duration
 	desde time.Time // desde cuándo se la ve quieta
 	leida time.Time
-	hecha bool // ya se reclamó en esta quietud
+	paso  pasoReclamo // por dónde va en esta quietud
+	// soltada es cuándo se le pidió soltar la caché (pasoCache).
+	soltada time.Time
+	// base son los MiB propios que le quedaron tras soltar la caché. Pasa de
+	// una quietud a la siguiente, no de un VMM a otro.
+	base int64
 }
 
 // reclamoOciosas es el estado del reclamo. Solo lo toca el vigilante, salvo
@@ -78,11 +117,20 @@ type reclamoOciosas struct {
 	puesta   bool
 	actuando bool
 	vistas   map[string]*quietud
-	motivo   string // por qué no se reclama; "" = se reclama. Para avisar una vez.
+	motivo   string // por qué no se usa la swap; "" = se usa. Para avisar una vez.
 
 	// Puntos de inyección de las pruebas; nil = los de verdad.
 	swaps    func() ([]byte, error)
 	reclamar func(dir string, bytes int64) error
+	propia   func(pid int) (propia, deFichero int64)
+}
+
+// reclamoPendiente es una máquina a la que le toca un paso.
+type reclamoPendiente struct {
+	id   string
+	swap bool // el segundo paso; si no, el de la caché
+	// decidida es cuándo: si alguien la ha usado después, ya no toca.
+	decidida time.Time
 }
 
 // SetIdleReclaim fija la configuración. Se llama al arrancar el daemon.
@@ -125,11 +173,8 @@ func leerSwaps(b []byte) (e estadoSwap) {
 	return e
 }
 
-// motivoNoReclamar dice por qué no toca reclamar en este host; "" = toca.
-func (m *Manager) motivoNoReclamar(r *reclamoOciosas) string {
-	if !r.puesta || r.cfg.Mode == config.IdleReclaimOff {
-		return "off"
-	}
+// motivoSinSwap dice por qué no toca el segundo paso en este host; "" = toca.
+func (m *Manager) motivoSinSwap(r *reclamoOciosas) string {
 	if m.cgroupRoot == "" || !m.cgroupMemoria {
 		return "this host has no per-machine memory cgroup"
 	}
@@ -142,37 +187,45 @@ func (m *Manager) motivoNoReclamar(r *reclamoOciosas) string {
 		return "cannot read /proc/swaps"
 	}
 	s := leerSwaps(b)
+	if s.totalKiB == 0 {
+		// Sin swap, memory.reclaim solo podría soltar páginas del dorado.
+		return "the host has no swap"
+	}
 	if r.cfg.Mode != config.IdleReclaimOn && !s.soloZram {
 		return "the host swap is not zram (daemon.idle_reclaim=on uses it anyway)"
 	}
-	if s.totalKiB > 0 && s.usadaKiB*100 >= s.totalKiB*reclamoSwapMaxPct {
+	if s.usadaKiB*100 >= s.totalKiB*reclamoSwapMaxPct {
 		return "the host swap is already " + strconv.Itoa(reclamoSwapMaxPct) + "% full"
 	}
 	return ""
 }
 
-// vueltaReclamo mira quién lleva quieta bastante y devuelve las que toca
-// reclamar en esta vuelta. Si devuelve alguna, quien llama DEBE acabar con
+// vueltaReclamo mira quién lleva quieta bastante y devuelve lo que toca hacer
+// en esta vuelta. Si devuelve algo, quien llama DEBE acabar con
 // reclamarOciosas, que libera la vuelta siguiente.
-func (m *Manager) vueltaReclamo() []string {
+func (m *Manager) vueltaReclamo() []reclamoPendiente {
 	m.pres.mu.Lock()
 	defer m.pres.mu.Unlock()
 	r := &m.ociosas
-	if r.actuando {
+	if r.actuando || !r.puesta || r.cfg.Mode == config.IdleReclaimOff {
 		return nil
 	}
-	motivo := m.motivoNoReclamar(r)
-	if motivo != r.motivo && motivo != "off" && r.cfg.Mode == config.IdleReclaimOn {
+	motivo := m.motivoSinSwap(r)
+	if motivo != r.motivo && r.cfg.Mode == config.IdleReclaimOn {
 		if motivo != "" {
-			log.Printf("idle reclaim: paused: %s", motivo)
+			log.Printf("idle reclaim: not using the host swap: %s", motivo)
 		} else {
-			log.Printf("idle reclaim: resumed")
+			log.Printf("idle reclaim: using the host swap")
 		}
 	}
 	r.motivo = motivo
-	if motivo != "" {
-		r.vistas = nil
+	sueltaCache := vmmDevuelveLibres(r.cfg.Mode)
+	if motivo != "" && !sueltaCache {
 		return nil
+	}
+	propia := r.propia
+	if propia == nil {
+		propia = memoriaPropiaMiB
 	}
 	cpuDe := m.pres.cpuDe
 	if cpuDe == nil {
@@ -188,7 +241,8 @@ func (m *Manager) vueltaReclamo() []string {
 	var vivas []viva
 	m.mu.RLock()
 	for _, mc := range m.byID {
-		if mc.State == api.StateRunning && mc.PID > 0 {
+		// Las del fondo están para contestar en el acto: se quedan como están.
+		if mc.State == api.StateRunning && mc.PID > 0 && mc.Labels[api.LabelPool] == "" {
 			vivas = append(vivas, viva{mc.ID, m.socket[mc.ID], mc.PID})
 		}
 	}
@@ -196,23 +250,45 @@ func (m *Manager) vueltaReclamo() []string {
 
 	ahora := m.pres.now()
 	nuevas := make(map[string]*quietud, len(vivas))
-	var tocan []string
+	var tocan []reclamoPendiente
 	for _, v := range vivas {
 		cpu, ok := cpuDe(v.pid, v.sock)
 		if !ok {
 			continue
 		}
 		q := r.vistas[v.id]
-		// Una lectura menor que la anterior es otro VMM con el mismo id (se
-		// congeló y despertó entre vueltas): empieza de cero.
-		if q == nil || cpu < q.cpu || !m.quieta(v.id, q, cpu, ahora) {
-			q = &quietud{desde: ahora}
+		switch {
+		case q == nil || cpu < q.cpu:
+			// Una lectura menor que la anterior es otro VMM con el mismo id
+			// (se congeló y despertó entre vueltas): empieza de cero.
+			q = &quietud{desde: ahora, base: memoriaPropiaBase}
+		case !m.quieta(v.id, q, cpu, ahora):
+			q = &quietud{desde: ahora, base: q.base}
 		}
 		q.cpu, q.leida = cpu, ahora
 		nuevas[v.id] = q
-		if !q.hecha && len(tocan) < reclamoPorVuelta && ahora.Sub(q.desde) >= r.cfg.IdleAfter {
-			q.hecha = true
-			tocan = append(tocan, v.id)
+		if len(tocan) >= reclamoPorVuelta || ahora.Sub(q.desde) < r.cfg.IdleAfter {
+			continue
+		}
+		if q.paso == pasoNada {
+			suya, deFichero := propia(v.pid)
+			if sueltaCache && suya-q.base >= reclamoCacheMinMiB && suya > deFichero {
+				q.paso, q.soltada = pasoCache, ahora
+				tocan = append(tocan, reclamoPendiente{id: v.id, decidida: ahora})
+				continue
+			}
+			q.paso = pasoMedida
+		}
+		if q.paso == pasoCache {
+			if ahora.Sub(q.soltada) < esperaInforme {
+				continue
+			}
+			q.base, _ = propia(v.pid)
+			q.paso = pasoMedida
+		}
+		if q.paso == pasoMedida && motivo == "" {
+			q.paso = pasoSwap
+			tocan = append(tocan, reclamoPendiente{id: v.id, swap: true, decidida: ahora})
 		}
 	}
 	r.vistas = nuevas
@@ -246,35 +322,64 @@ func (m *Manager) reclamoAcabado() {
 	m.pres.mu.Unlock()
 }
 
-// reclamarOciosas saca de RAM lo que tienen las máquinas ids.
-func (m *Manager) reclamarOciosas(ctx context.Context, ids []string) {
+// reclamarOciosas da a cada máquina el paso que le toca.
+func (m *Manager) reclamarOciosas(ctx context.Context, tocan []reclamoPendiente) {
 	defer m.reclamoAcabado()
-	for _, id := range ids {
+	for _, t := range tocan {
 		if ctx.Err() != nil {
 			return
 		}
-		mib, err := m.reclamarOciosa(ctx, id)
-		if err != nil {
-			log.Printf("idle reclaim: %s: %v", id, err)
+		if !t.swap {
+			if mib := m.soltarCacheOciosa(ctx, t); mib > 0 {
+				tel.ociosasCaches.Add(1)
+				tel.ociosasCacheMiB.Add(int64(mib))
+			}
 			continue
 		}
-		tel.ociosasReclamadas.Add(1)
-		tel.ociosasMiB.Add(mib)
+		mib, err := m.reclamarOciosa(ctx, t)
+		if err != nil {
+			log.Printf("idle reclaim: %s: %v", t.id, err)
+			continue
+		}
+		if mib > 0 {
+			tel.ociosasReclamadas.Add(1)
+			tel.ociosasMiB.Add(mib)
+		}
 	}
 }
 
-// reclamarOciosa pide al kernel que saque de RAM lo del cgroup de id, a trozos,
+// sigueOciosa es la máquina de t si nadie la ha usado desde que se decidió. Con
+// el cerrojo de la máquina.
+func (m *Manager) sigueOciosa(t reclamoPendiente) (*api.Machine, bool) {
+	mc, ok := m.Get(t.id)
+	enCurso, ultima, sesiones := m.Actividad(t.id)
+	return mc, ok && mc.State == api.StateRunning && enCurso == 0 && sesiones == 0 && !ultima.After(t.decidida)
+}
+
+// soltarCacheOciosa pide al invitado de t que suelte su caché de página y
+// devuelve los MiB que dice haber soltado. Con el cerrojo de la máquina, para
+// no pisarse con un freeze o un commit; si otra operación la tiene, nada.
+func (m *Manager) soltarCacheOciosa(ctx context.Context, t reclamoPendiente) int {
+	soltar, ok := m.tryLock(t.id)
+	if !ok {
+		return 0
+	}
+	defer soltar()
+	mc, ok := m.sigueOciosa(t)
+	if !ok {
+		return 0
+	}
+	return soltarCacheInvitado(ctx, mc)
+}
+
+// reclamarOciosa pide al kernel que saque de RAM lo del cgroup de t, a trozos,
 // y devuelve cuántos MiB salieron. Se deja a medias, sin error, si la máquina
 // deja de estar quieta u otra operación la tiene.
-func (m *Manager) reclamarOciosa(ctx context.Context, id string) (int64, error) {
-	dir := m.dirCgroup(id)
-	antes, ok := memoriaActual(dir)
-	if !ok {
-		return 0, errors.New("cannot read the memory of its cgroup")
-	}
-	_, empezo, _ := m.Actividad(id)
+func (m *Manager) reclamarOciosa(ctx context.Context, t reclamoPendiente) (int64, error) {
+	dir := m.dirCgroup(t.id)
+	antes, _ := memoriaActual(dir) // 0 si ya no está: la borraron o la congelaron
 	for falta := antes; falta > 0; falta -= reclamoTrozo {
-		sigue, err := m.reclamarTrozo(ctx, id, dir, empezo)
+		sigue, err := m.reclamarTrozo(ctx, t, dir)
 		if err != nil {
 			return 0, err
 		}
@@ -291,15 +396,13 @@ func (m *Manager) reclamarOciosa(ctx context.Context, id string) (int64, error) 
 
 // reclamarTrozo reclama un trozo con el cerrojo de la máquina, para no pisarse
 // con un freeze, un commit o un rm. false = no hay que seguir.
-func (m *Manager) reclamarTrozo(ctx context.Context, id, dir string, empezo time.Time) (bool, error) {
-	soltar, ok := m.tryLock(id)
+func (m *Manager) reclamarTrozo(ctx context.Context, t reclamoPendiente, dir string) (bool, error) {
+	soltar, ok := m.tryLock(t.id)
 	if !ok {
 		return false, nil
 	}
 	defer soltar()
-	mc, ok := m.Get(id)
-	enCurso, ultima, sesiones := m.Actividad(id)
-	if !ok || ctx.Err() != nil || mc.State != api.StateRunning || enCurso > 0 || sesiones > 0 || ultima.After(empezo) {
+	if _, ok := m.sigueOciosa(t); !ok || ctx.Err() != nil {
 		return false, nil
 	}
 	reclamar := m.ociosas.reclamar

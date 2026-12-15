@@ -17,6 +17,7 @@ import (
 	"unsafe"
 
 	"github.com/juan52878911/kindling/internal/fc"
+	"github.com/juan52878911/kindling/pkg/config"
 )
 
 const (
@@ -154,6 +155,28 @@ func huellaBytes(pid int) int64 {
 		return 0
 	}
 	return int64(binary.LittleEndian.Uint64(buf[offPhysFootprint:]))
+}
+
+// memoriaPropiaBase es lo que tiene de propio una máquina que aún no ha hecho
+// nada, según memoriaPropiaMiB: kling-hv y el kernel de su invitado (medido:
+// 14-18 MiB).
+const memoriaPropiaBase = 16
+
+// memoriaPropiaMiB es la huella de pid, que no cuenta las páginas limpias de un
+// fichero, y lo residente que no está en ella: lo que comparte con su dorado.
+func memoriaPropiaMiB(pid int) (propia, deFichero int64) {
+	huella, rss := memoriaPropia(pid)
+	return huella, max(rss-huella, 0)
+}
+
+// vmmDevuelveLibres: kling-hv atiende el informe de páginas libres del
+// invitado. Virtualization.framework no tiene ni ese informe ni forma de
+// devolver lo que el invitado suelta.
+//
+// Solo si se pide ("on"): en macOS esto no está medido, y "auto" no lo enciende
+// hasta que lo esté.
+func vmmDevuelveLibres(modo string) bool {
+	return backendVMM == BackendHV && modo == config.IdleReclaimOn
 }
 
 // huellaHijosBytes suma la huella de los hijos directos de pid.

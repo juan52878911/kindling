@@ -3,10 +3,12 @@ package machine
 import (
 	"context"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -57,6 +59,7 @@ func nuevoBancoOciosas(t *testing.T, modo string) *bancoOciosas {
 		swap: swapsZram, trozos: map[string]int{}}
 	m.cgroupRoot, m.cgroupMemoria = t.TempDir(), true
 	m.SetIdleReclaim(IdleReclaimConfig{Mode: modo})
+	m.ociosas.propia = func(int) (int64, int64) { return 0, 0 } // nada en la caché: solo el segundo paso
 	m.ociosas.swaps = func() ([]byte, error) { b.mu.Lock(); defer b.mu.Unlock(); return []byte(b.swap), nil }
 	m.ociosas.reclamar = func(dir string, bytes int64) error {
 		b.mu.Lock()
@@ -95,10 +98,19 @@ func (b *bancoOciosas) pasarVueltas(d time.Duration) (tocadas []string) {
 		b.pasar(10 * time.Second)
 		if v := b.m.vueltaReclamo(); len(v) > 0 {
 			b.m.reclamarOciosas(context.Background(), v)
-			tocadas = append(tocadas, v...)
+			for _, p := range v {
+				if p.swap {
+					tocadas = append(tocadas, p.id)
+				}
+			}
 		}
 	}
 	return tocadas
+}
+
+// pendiente es id recién decidida.
+func (b *bancoOciosas) pendiente(id string) reclamoPendiente {
+	return reclamoPendiente{id: id, swap: true, decidida: b.m.pres.now()}
 }
 
 func (b *bancoOciosas) contar(dir string) int { b.mu.Lock(); defer b.mu.Unlock(); return b.trozos[dir] }
@@ -165,7 +177,7 @@ func TestReclamoOciosasSegunElHost(t *testing.T) {
 		{"auto con disco", "", swapsDisco, false, false},
 		{"auto sin swap", "auto", swapsNada, false, false},
 		{"on con disco", "on", swapsDisco, false, true},
-		{"on sin swap", "on", swapsNada, false, true},
+		{"on sin swap", "on", swapsNada, false, false},
 		{"off", "off", swapsZram, false, false},
 		{"on sin cgroup", "on", swapsZram, true, false},
 		{"on con la swap a medias", "on", "F T S U P\n/dev/sda2 partition 1000 500 -2\n", false, false},
@@ -206,7 +218,7 @@ func TestReclamoOciosasSeParaSiLaPiden(t *testing.T) {
 		}
 		return nil
 	}
-	mib, err := b.m.reclamarOciosa(context.Background(), ociosaUna)
+	mib, err := b.m.reclamarOciosa(context.Background(), b.pendiente(ociosaUna))
 	if err != nil || mib != 32 || b.contar(dir) != 2 {
 		t.Fatalf("%d MiB en %d trozos, %v", mib, b.contar(dir), err)
 	}
@@ -218,7 +230,7 @@ func TestReclamoOciosasCerrojo(t *testing.T) {
 	b := nuevoBancoOciosas(t, config.IdleReclaimOn)
 	dir := b.maquina(t, ociosaUna, 11, 400, nil)
 	soltar := b.m.lock(ociosaUna)
-	mib, err := b.m.reclamarOciosa(context.Background(), ociosaUna)
+	mib, err := b.m.reclamarOciosa(context.Background(), b.pendiente(ociosaUna))
 	soltar()
 	if err != nil || mib != 0 || b.contar(dir) != 0 {
 		t.Fatalf("con el cerrojo tomado: %d MiB, %v", mib, err)
@@ -233,7 +245,7 @@ func TestReclamoOciosasCerrojo(t *testing.T) {
 		return nil
 	}
 	fin := make(chan struct{})
-	go func() { defer close(fin); _, _ = b.m.reclamarOciosa(context.Background(), ociosaUna) }()
+	go func() { defer close(fin); _, _ = b.m.reclamarOciosa(context.Background(), b.pendiente(ociosaUna)) }()
 	<-dentro
 	tomado := make(chan func())
 	go func() { tomado <- b.m.lock(ociosaUna) }()
@@ -255,7 +267,7 @@ func TestReclamoOciosasErrores(t *testing.T) {
 	dirOtra := b.maquina(t, ociosaOtra, 12, 40, nil)
 	for _, e := range []error{syscall.EAGAIN, &os.PathError{Op: "open", Path: "x", Err: syscall.ENOENT}} {
 		b.alTrozo = func(string) error { return e }
-		if _, err := b.m.reclamarOciosa(context.Background(), ociosaUna); err != nil {
+		if _, err := b.m.reclamarOciosa(context.Background(), b.pendiente(ociosaUna)); err != nil {
 			t.Fatalf("%v no es un fallo: %v", e, err)
 		}
 	}
@@ -281,14 +293,14 @@ func TestReclamoOciosasYaNoCorre(t *testing.T) {
 	b.m.mu.Lock()
 	b.m.byID[ociosaUna].State = api.StateWarm
 	b.m.mu.Unlock()
-	if mib, err := b.m.reclamarOciosa(context.Background(), ociosaUna); err != nil || mib != 0 || b.contar(dir) != 0 {
+	if mib, err := b.m.reclamarOciosa(context.Background(), b.pendiente(ociosaUna)); err != nil || mib != 0 || b.contar(dir) != 0 {
 		t.Fatalf("congelada: %d MiB, %d trozos, %v", mib, b.contar(dir), err)
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.m.reclamarOciosa(context.Background(), ociosaUna); err == nil {
-		t.Fatal("sin cgroup tiene que decirlo")
+	if mib, err := b.m.reclamarOciosa(context.Background(), b.pendiente(ociosaUna)); err != nil || mib != 0 {
+		t.Fatalf("borrada: %d MiB, %v", mib, err)
 	}
 }
 
@@ -315,5 +327,159 @@ func TestReclamoOciosasConCierre(t *testing.T) {
 	b.m.vigWG.Wait()
 	if n := b.contar(dir); n != 1 {
 		t.Fatalf("siguió tras el cierre: %d trozos", n)
+	}
+}
+
+// conAgente da a la máquina id un agente que cuenta los /drop-caches.
+func (b *bancoOciosas) conAgente(t *testing.T, id string) *atomic.Int32 {
+	t.Helper()
+	agente, n := agenteSoltarFalso(t, responderSoltado(63, 8))
+	b.m.mu.Lock()
+	b.m.byID[id].Forwards = agente.Forwards
+	b.m.mu.Unlock()
+	return n
+}
+
+// La caché se suelta una vez por quietud, también sin swap que sirva, y la
+// máquina no se manda a la swap hasta la vuelta siguiente.
+func TestReclamoOciosasSueltaLaCache(t *testing.T) {
+	if !vmmDevuelveLibres(config.IdleReclaimAuto) {
+		t.Skip("en esta plataforma auto no suelta la caché")
+	}
+	b := nuevoBancoOciosas(t, config.IdleReclaimAuto)
+	dir := b.maquina(t, ociosaUna, 11, 64, nil)
+	n := b.conAgente(t, ociosaUna)
+	propia, deFichero := int64(73), int64(16)
+	b.m.ociosas.propia = func(int) (int64, int64) { return propia, deFichero }
+	b.swap = swapsDisco
+
+	b.pasarVueltas(reclamoOciosaDef)
+	if n.Load() != 0 {
+		t.Fatal("soltó la caché antes de tiempo")
+	}
+	b.pasarVueltas(10 * time.Second)
+	if n.Load() != 1 {
+		t.Fatalf("%d peticiones al cumplir la quietud, quería 1", n.Load())
+	}
+	propia = 7
+	b.pasarVueltas(time.Hour)
+	if n.Load() != 1 || b.contar(dir) != 0 {
+		t.Fatalf("%d peticiones y %d trozos a la swap de disco", n.Load(), b.contar(dir))
+	}
+
+	// Trabaja sin leer apenas nada: no compensa otra vez.
+	propia = 7 + reclamoCacheMinMiB - 1
+	b.m.Usar(context.Background(), ociosaUna, false)()
+	b.pasarVueltas(time.Hour)
+	if n.Load() != 1 {
+		t.Fatal("soltó la caché de una máquina que casi no creció")
+	}
+	propia = 7 + reclamoCacheMinMiB
+	b.m.Usar(context.Background(), ociosaUna, false)()
+	b.pasarVueltas(time.Hour)
+	if n.Load() != 2 {
+		t.Fatalf("%d peticiones tras crecer, quería 2", n.Load())
+	}
+
+	// Lo que tiene es sobre todo de su dorado: soltarlo saldría más caro.
+	propia, deFichero = 40, 60
+	b.m.Usar(context.Background(), ociosaUna, false)()
+	b.pasarVueltas(time.Hour)
+	if n.Load() != 2 {
+		t.Fatal("soltó la caché que comparte con las demás copias")
+	}
+}
+
+func TestReclamoOciosasCacheYDespuesSwap(t *testing.T) {
+	if !vmmDevuelveLibres(config.IdleReclaimAuto) {
+		t.Skip("en esta plataforma auto no suelta la caché")
+	}
+	b := nuevoBancoOciosas(t, config.IdleReclaimAuto)
+	dir := b.maquina(t, ociosaUna, 11, 64, nil)
+	n := b.conAgente(t, ociosaUna)
+	b.m.ociosas.propia = func(int) (int64, int64) { return 73, 16 }
+	b.pasarVueltas(reclamoOciosaDef + 10*time.Second)
+	if n.Load() != 1 || b.contar(dir) != 0 {
+		t.Fatalf("primera vuelta: %d peticiones y %d trozos", n.Load(), b.contar(dir))
+	}
+	if v := b.pasarVueltas(esperaInforme - 10*time.Second); len(v) != 0 {
+		t.Fatalf("sin dar tiempo a informar: %v", v)
+	}
+	if v := b.pasarVueltas(10 * time.Second); len(v) != 1 || b.contar(dir) == 0 {
+		t.Fatalf("tras el informe: %v", v)
+	}
+	if v := b.pasarVueltas(time.Hour); len(v) != 0 || n.Load() != 1 {
+		t.Fatalf("siguió actuando: %v, %d peticiones", v, n.Load())
+	}
+}
+
+// Un agente que no contesta retiene el cerrojo de la máquina lo que dura el
+// plazo y nada más, y una máquina que otra operación tiene no se toca.
+func TestReclamoOciosasAgenteColgado(t *testing.T) {
+	antes := plazoSoltarCache
+	plazoSoltarCache = 50 * time.Millisecond
+	t.Cleanup(func() { plazoSoltarCache = antes })
+	b := nuevoBancoOciosas(t, config.IdleReclaimAuto)
+	b.maquina(t, ociosaUna, 11, 64, nil)
+	agente, n := agenteSoltarFalso(t, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	b.m.mu.Lock()
+	b.m.byID[ociosaUna].Forwards = agente.Forwards
+	b.m.mu.Unlock()
+
+	pendiente := b.pendiente(ociosaUna)
+	soltar, ok := b.m.tryLock(ociosaUna)
+	if !ok {
+		t.Fatal("la máquina ya estaba tomada")
+	}
+	if b.m.soltarCacheOciosa(context.Background(), pendiente) != 0 || n.Load() != 0 {
+		t.Fatal("tocó una máquina que otra operación tiene")
+	}
+	soltar()
+	if b.m.soltarCacheOciosa(context.Background(), pendiente) != 0 || n.Load() != 1 {
+		t.Fatal("un agente colgado no suelta nada")
+	}
+	if soltar, ok := b.m.tryLock(ociosaUna); !ok {
+		t.Fatal("se quedó con el cerrojo")
+	} else {
+		soltar()
+	}
+}
+
+// Ni con la RAM del invitado libre a huecos alternos pasa el VMM de la mitad de
+// los mapas que Linux le da a un proceso.
+func TestOrdenInforme(t *testing.T) {
+	for mib, quiero := range map[int]int{128: 1, 256: 1, 512: 2, 2048: 4, 8192: 6, 1 << 20: 10} {
+		o := ordenInforme(mib)
+		if o != quiero {
+			t.Errorf("%d MiB: orden %d, quería %d", mib, o, quiero)
+		}
+		if mapas := 2 * (mib << 8 >> (o + 1)); o < ordenInformeMax && mapas > 1<<15 {
+			t.Errorf("%d MiB: hasta %d mapas", mib, mapas)
+		}
+	}
+}
+
+// Ni las del fondo precalentado, ni una que alguien usó entre la decisión y el
+// reclamo.
+func TestReclamoOciosasNoTocaLasQueSeUsan(t *testing.T) {
+	b := nuevoBancoOciosas(t, config.IdleReclaimAuto)
+	fondo := b.maquina(t, ociosaUna, 11, 40, map[string]string{api.LabelPool: "x"})
+	dir := b.maquina(t, ociosaOtra, 12, 40, nil)
+	n := b.conAgente(t, ociosaOtra)
+	var v []reclamoPendiente
+	for range 20 {
+		b.pasar(10 * time.Second)
+		if v = b.m.vueltaReclamo(); len(v) > 0 {
+			break
+		}
+	}
+	if len(v) != 1 || v[0].id != ociosaOtra {
+		t.Fatalf("toca %+v", v)
+	}
+	b.pasar(time.Second)
+	b.m.Usar(context.Background(), ociosaOtra, false)()
+	b.m.reclamarOciosas(context.Background(), append(v, reclamoPendiente{id: ociosaOtra, decidida: v[0].decidida}))
+	if b.contar(dir) != 0 || b.contar(fondo) != 0 || n.Load() != 0 {
+		t.Fatalf("%d trozos y %d peticiones a una recién usada", b.contar(dir), n.Load())
 	}
 }

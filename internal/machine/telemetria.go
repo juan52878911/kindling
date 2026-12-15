@@ -87,6 +87,8 @@ type telemetria struct {
 	presionDevueltaMiB atomic.Int64
 
 	// El reclamo de la RAM de las ociosas (reclamo_ociosas.go).
+	ociosasCaches     atomic.Int64
+	ociosasCacheMiB   atomic.Int64
 	ociosasReclamadas atomic.Int64
 	ociosasMiB        atomic.Int64
 
@@ -212,8 +214,11 @@ type Telemetria struct {
 	PresionCongelaciones int64
 	PresionDevueltaMiB   int64
 
-	// OciosasReclamadas es cuántas veces se sacó de RAM lo de una máquina
-	// ociosa, y OciosasMiB lo que salió en total.
+	// OciosasCaches es cuántas veces soltó su caché el invitado de una máquina
+	// ociosa, y OciosasCacheMiB lo que dijo soltar en total.
+	OciosasCaches, OciosasCacheMiB int64
+	// OciosasReclamadas es cuántas veces se mandó a la swap del host lo de una
+	// máquina ociosa, y OciosasMiB lo que salió en total.
 	OciosasReclamadas, OciosasMiB int64
 	// FasesMS es, por clase de despertar (DurThaw, DurResume) y fase
 	// (FasesDespertar), lo que sumaron todos los que salieron bien, en ms.
@@ -245,6 +250,8 @@ func (m *Manager) Telemetria() Telemetria {
 		PresionCongelaciones: tel.presionCongela.Load(),
 		PresionDevueltaMiB:   tel.presionDevueltaMiB.Load(),
 
+		OciosasCaches:     tel.ociosasCaches.Load(),
+		OciosasCacheMiB:   tel.ociosasCacheMiB.Load(),
 		OciosasReclamadas: tel.ociosasReclamadas.Load(),
 		OciosasMiB:        tel.ociosasMiB.Load(),
 

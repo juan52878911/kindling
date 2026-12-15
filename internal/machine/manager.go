@@ -2646,7 +2646,7 @@ func (m *Manager) boot(ctx context.Context, id string, vcpus, memMiB, memMaxMiB 
 	}
 	args := bootArgs(attachments(vols), allowExec, layerDev, ipv6Stack, n != nil && m.redDelAgente(id)) + envBootArg(len(env) > 0) +
 		cmdBootArg(comando) + volWaitBootArg(m.esperaVolumenDe(id)) + shareWaitBootArg(shareWait) +
-		imgSnapBootArg(m.esPrepImagen(id))
+		imgSnapBootArg(m.esPrepImagen(id)) + informeBootArg(max(memMiB, memMaxMiB))
 	anidada := m.anidadaDe(id)
 	if err := c.SetBootSource(ctx, fc.BootSource{KernelImagePath: m.kernelDe(anidada), BootArgs: args}); err != nil {
 		return pid, err

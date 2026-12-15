@@ -15,6 +15,7 @@ package guest
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -39,16 +40,7 @@ func DropCachesHandler() http.HandlerFunc {
 		var res api.GuestDropCaches
 		res.CachedBeforeMiB = cachedMiB()
 		syscall.Sync()
-		// O_WRONLY sin O_CREATE: fuera de Linux (o sin /proc) es un error, no
-		// un fichero nuevo.
-		f, err := os.OpenFile(dropCachesPath, os.O_WRONLY|os.O_TRUNC, 0)
-		if err == nil {
-			_, err = f.WriteString("1")
-			if cerr := f.Close(); err == nil {
-				err = cerr
-			}
-		}
-		if err != nil {
+		if err := escribirParametro(dropCachesPath, "1"); err != nil {
 			http.Error(w, "drop caches: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -56,6 +48,17 @@ func DropCachesHandler() http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(res)
 	}
+}
+
+// escribirParametro escribe en un fichero de /proc o /sys. Sin O_CREATE: donde
+// no existe es un error, no un fichero nuevo.
+func escribirParametro(path, v string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(v)
+	return errors.Join(err, f.Close())
 }
 
 // cachedMiB es el Cached de /proc/meminfo, en MiB (0 si no se puede leer).
