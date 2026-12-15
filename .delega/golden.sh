@@ -20,4 +20,9 @@ export PATH="$HOME/sdk/go/bin:$HOME/go/bin:$PATH"
 export GOTOOLCHAIN=local
 for m in . ext/db ext/mcp ext/phone ext/sandbox; do (cd "$m" && go mod download); done
 go build ./... >/dev/null
+# La verificación de delega (projects."…kindling".verify) también corre vet y
+# los tests de pkg y cmd: dejar su compilación en la caché quita ~20 s al
+# primer verify de cada trabajador.
+go vet ./... >/dev/null
+go test -count=1 -run '^$' ./pkg/... ./cmd/... >/dev/null
 go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
