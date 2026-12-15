@@ -1249,6 +1249,8 @@ func (m *Manager) vueltaVigilante(ctx context.Context) {
 		// Y la presión de memoria: apretar o congelar ociosas antes de que
 		// jetsam (o el OOM killer) mate VMMs.
 		{"presion", func() { m.vigilarPresion(ctx) }},
+		// Y la RAM que las ociosas no usan.
+		{"ociosas", func() { m.vigilarOciosas(ctx) }},
 	}
 	for _, p := range pasos {
 		panico.Contener("machine.watch: "+p.nombre, func() {

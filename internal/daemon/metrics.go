@@ -380,6 +380,12 @@ func escribirTelemetria(w io.Writer, t machine.Telemetria, descartados int64) {
 	fmt.Fprintln(w, "# HELP kling_memory_pressure_reclaimed_mib_total Memory those squeezes gave back to the host, in MiB.")
 	fmt.Fprintln(w, "# TYPE kling_memory_pressure_reclaimed_mib_total counter")
 	fmt.Fprintf(w, "kling_memory_pressure_reclaimed_mib_total %d\n", t.PresionDevueltaMiB)
+	fmt.Fprintln(w, "# HELP kling_idle_reclaims_total Times the daemon moved the memory of an idle machine out of RAM (daemon.idle_reclaim).")
+	fmt.Fprintln(w, "# TYPE kling_idle_reclaims_total counter")
+	fmt.Fprintf(w, "kling_idle_reclaims_total %d\n", t.OciosasReclamadas)
+	fmt.Fprintln(w, "# HELP kling_idle_reclaimed_mib_total Memory those reclaims took out of RAM, in MiB.")
+	fmt.Fprintln(w, "# TYPE kling_idle_reclaimed_mib_total counter")
+	fmt.Fprintf(w, "kling_idle_reclaimed_mib_total %d\n", t.OciosasMiB)
 }
 
 // esc escapa un valor de etiqueta según el formato de Prometheus: barra, comilla

@@ -507,6 +507,22 @@ func TestSetNetMiBps(t *testing.T) {
 	t.Fatal("daemon.net_mibps no sale en Keys")
 }
 
+// daemon.idle_reclaim: auto (o vacío), on u off.
+func TestSetIdleReclaim(t *testing.T) {
+	var c Config
+	for _, v := range []string{"auto", "on", "off", ""} {
+		if err := c.Set("daemon.idle_reclaim", v); err != nil || c.Daemon.IdleReclaim != v {
+			t.Fatalf("idle_reclaim %q: %v", v, err)
+		}
+	}
+	if err := c.Set("daemon.idle_reclaim", "yes"); err == nil {
+		t.Fatal("aceptó idle_reclaim yes")
+	}
+	if !slices.ContainsFunc(c.Keys(), func(kv [2]string) bool { return kv[0] == "daemon.idle_reclaim" }) {
+		t.Fatal("daemon.idle_reclaim no sale en Keys")
+	}
+}
+
 // daemon.memory_pressure: auto (o vacío) u off.
 func TestSetMemoryPressure(t *testing.T) {
 	var c Config

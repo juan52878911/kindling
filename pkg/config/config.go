@@ -202,6 +202,13 @@ type Daemon struct {
 	// KLING_MEMORY_PRESSURE lo sustituye. Ver docs/mac.md.
 	MemoryPressure string `json:"memory_pressure,omitempty"`
 
+	// IdleReclaim saca de la RAM del host lo que tienen las máquinas que
+	// llevan un rato quietas, sin pararlas: "auto" (vacío: solo si la swap
+	// del host es zram, que no llega a disco), "on" (con la swap que haya) u
+	// "off". Solo Linux. KLING_IDLE_RECLAIM lo sustituye. Ver
+	// docs/densidad-zram.md.
+	IdleReclaim string `json:"idle_reclaim,omitempty"`
+
 	// NetMiBps es el caudal de red por microVM (MiB/s en cada sentido) cuando
 	// la petición no pide otro. 0 = 16. KLING_NET_MIBPS lo sustituye. Se lee
 	// en cada arranque en frío; en macOS no se aplica.
@@ -284,6 +291,23 @@ func ValidateBatteryMode(v string) error {
 		return nil
 	}
 	return fmt.Errorf("daemon.battery_mode must be %q, %q or %q, not %q", BatteryAuto, BatteryOn, BatteryOff, v)
+}
+
+// Modos de daemon.idle_reclaim.
+const (
+	IdleReclaimAuto = "auto"
+	IdleReclaimOn   = "on"
+	IdleReclaimOff  = "off"
+)
+
+// ValidateIdleReclaim dice si v es un valor válido de daemon.idle_reclaim
+// (vacío = auto).
+func ValidateIdleReclaim(v string) error {
+	switch v {
+	case "", IdleReclaimAuto, IdleReclaimOn, IdleReclaimOff:
+		return nil
+	}
+	return fmt.Errorf("daemon.idle_reclaim must be %q, %q or %q, not %q", IdleReclaimAuto, IdleReclaimOn, IdleReclaimOff, v)
 }
 
 // Modos de daemon.memory_pressure.
@@ -816,6 +840,11 @@ func (c *Config) Set(key, value string) error {
 				return err
 			}
 			c.Daemon.BatteryMode = value
+		case "idle_reclaim":
+			if err := ValidateIdleReclaim(value); err != nil {
+				return err
+			}
+			c.Daemon.IdleReclaim = value
 		case "memory_pressure":
 			if err := ValidateMemoryPressure(value); err != nil {
 				return err
@@ -986,6 +1015,7 @@ func (c *Config) Keys() [][2]string {
 		{"daemon.net_mibps", itoa(c.Daemon.NetMiBps)},
 		{"daemon.idle_freeze", c.Daemon.IdleFreeze},
 		{"daemon.memory_pressure", c.Daemon.MemoryPressure},
+		{"daemon.idle_reclaim", c.Daemon.IdleReclaim},
 		{"daemon.require_signed", c.Daemon.RequireSigned},
 		{"daemon.require_e2fs_jail", c.Daemon.RequireE2fsJail},
 	}

@@ -317,6 +317,9 @@ type Manager struct {
 	// pres es la reacción a la presión de memoria del host
 	// (presion_memoria.go).
 	pres presionMemoria
+	// ociosas es el reclamo de la RAM de las máquinas ociosas
+	// (reclamo_ociosas.go).
+	ociosas reclamoOciosas
 
 	// reenviosPrevios: en macOS, los reenvíos que kling-vz abrió antes de que
 	// el invitado corriera, por id de máquina (map[string]string). Son las

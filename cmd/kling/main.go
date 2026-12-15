@@ -494,6 +494,7 @@ func cmdDaemon(args []string) error {
 	srv.SetCoW(cowConfig())
 	srv.SetBattery(batteryConfig())
 	srv.SetMemPressure(memPressureConfig())
+	srv.SetIdleReclaim(idleReclaimConfig())
 	srv.SetAuthz(pol)
 	srv.SetBuildUser(*buildAs)
 	srv.SetBuildCache(buildCacheConfig)
@@ -647,6 +648,29 @@ func memPressureConfig() machine.MemPressureConfig {
 		mode = config.MemoryPressureAuto
 	}
 	return machine.MemPressureConfig{Mode: mode}
+}
+
+// idleReclaimConfig lee daemon.idle_reclaim; KLING_IDLE_RECLAIM manda sobre el
+// fichero, y KLING_IDLE_RECLAIM_AFTER dice cuánto lleva quieta una máquina
+// antes de tocarla. Un valor que no se entiende se avisa y se queda en auto.
+func idleReclaimConfig() machine.IdleReclaimConfig {
+	c := machine.IdleReclaimConfig{Mode: loadConfig().Daemon.IdleReclaim}
+	if v, ok := os.LookupEnv("KLING_IDLE_RECLAIM"); ok {
+		c.Mode = v
+	}
+	if err := config.ValidateIdleReclaim(c.Mode); err != nil {
+		log.Printf("warning: %v (using %q)", err, config.IdleReclaimAuto)
+		c.Mode = config.IdleReclaimAuto
+	}
+	if v := os.Getenv("KLING_IDLE_RECLAIM_AFTER"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			log.Printf("warning: KLING_IDLE_RECLAIM_AFTER=%q is not a duration (using the default)", v)
+		} else {
+			c.IdleAfter = d
+		}
+	}
+	return c
 }
 
 // cowConfig lee daemon.cow y daemon.cow_store_gib; KLING_COW y
