@@ -1982,17 +1982,9 @@ func (m *Manager) runFromUna(ctx context.Context, req api.RunRequest, ai *arranq
 		// que va a abrir tiene que estar replicado dentro del jail EN SU RUTA
 		// ABSOLUTA, porque LoadSnapshot abre cada drive con el path que quedó
 		// grabado —comprobado en el laboratorio—.
-		pid, sock, enCg, err = m.spawnJailed(id, netcfg, cg)
-		if err != nil {
-			return abortar(err)
-		}
-		c = fc.New(sock)
-		if err := m.waitSocket(ctx, c, id, pid); err != nil {
-			return abortar(err)
-		}
-		// Poblar el jail entre el arranque de jailer y la carga: el snapshot y
-		// sus discos, el rootfs base, el overlay dorado (que el snapshot abre) y
-		// la copia propia, más los volúmenes.
+		//
+		// Lo que va dentro: el snapshot y sus discos, el rootfs base, el overlay
+		// dorado (que el snapshot abre) y la copia propia, más los volúmenes.
 		volPaths := make([]string, len(vols))
 		for i, v := range vols {
 			volPaths[i] = v.path
@@ -2018,15 +2010,22 @@ func (m *Manager) runFromUna(ctx context.Context, req api.RunRequest, ai *arranq
 			imgLayer,
 			overlay,
 		}, volPaths...)
-		if err := m.prepareJail(id, toLink...); err != nil {
-			return abortar(err)
-		}
 		// El snapshot grabó la ruta del overlay DEL DORADO, y Firecracker la abre
 		// en lectura y escritura al cargarlo, antes de que el PATCH de abajo la
 		// cambie por la de esta instancia. En esa ruta, dentro del jail, va la
 		// copia propia de la instancia (mismo contenido): el dorado, que es de
 		// root y de solo lectura para el VMM, no se le expone nunca.
-		if err := m.linkComo(id, filepath.Join(snapDir, "overlay.ext4"), overlay); err != nil {
+		pid, sock, enCg, err = m.spawnJailed(id, netcfg, cg, func() error {
+			if err := m.prepareJail(id, toLink...); err != nil {
+				return err
+			}
+			return m.linkComo(id, filepath.Join(snapDir, "overlay.ext4"), overlay)
+		})
+		if err != nil {
+			return abortar(err)
+		}
+		c = fc.New(sock)
+		if err := m.waitSocket(ctx, c, id, pid); err != nil {
 			return abortar(err)
 		}
 	} else {

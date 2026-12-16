@@ -21,7 +21,7 @@ func TestSpawnJailedCreaLaBaseDelJailAntes(t *testing.T) {
 	if _, err := os.Stat(m.jailBase()); err == nil {
 		t.Fatal("la base del jail ya existía: la prueba no prueba nada")
 	}
-	if _, _, _, err := m.spawnJailed(id, nil, nil); err == nil {
+	if _, _, _, err := m.spawnJailed(id, nil, nil, func() error { return nil }); err == nil {
 		t.Fatal("spawnJailed sin firecracker no falló")
 	}
 	fi, err := os.Stat(m.jailBase())

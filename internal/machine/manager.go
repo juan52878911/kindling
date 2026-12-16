@@ -2617,18 +2617,16 @@ func (m *Manager) boot(ctx context.Context, id string, vcpus, memMiB, memMaxMiB 
 		// Arranque en frío dentro del jail. A diferencia de la restauración, aquí
 		// firecracker abre el KERNEL (SetBootSource) y los discos por su API, así
 		// que también hay que replicar el kernel dentro del chroot.
-		pid, sock, _, err = m.spawnJailed(id, n, nil)
-		if err != nil {
-			return 0, err
-		}
+		//
 		// layer va con cadena vacía si la imagen es monolítica; prepareJail las
 		// ignora.
 		toLink := []string{m.kernelDe(m.anidadaDe(id)), base, layer, overlay}
 		for _, v := range vols {
 			toLink = append(toLink, v.path)
 		}
-		if err := m.prepareJail(id, toLink...); err != nil {
-			return pid, err
+		pid, sock, _, err = m.spawnJailed(id, n, nil, func() error { return m.prepareJail(id, toLink...) })
+		if err != nil {
+			return 0, err
 		}
 	} else {
 		sock = filepath.Join(m.dir(id), "fc.sock")
@@ -2868,10 +2866,9 @@ const cacheTibiaMaxBytes = 256 << 20
 const precargaMaxBytes = 512 << 20
 
 // waitSocket espera a que el socket de la API de un VMM recién lanzado
-// conteste. El VMM tarda unos pocos milisegundos en abrirlo: se sondea cada
-// milisegundo los primeros 200 ms (un Ping a un socket Unix cuesta decenas de
-// µs) y cada 10 ms después. Con un paso fijo de 10 ms cada thaw pagaba un paso
-// entero de espera (10,7 ms medidos) para un socket listo en ~1 ms.
+// conteste. El VMM tarda un milisegundo o dos en abrirlo: se sondea cada 100 µs
+// los primeros 10 ms (un Ping a un socket Unix cuesta decenas de µs), cada
+// milisegundo hasta los 200 ms y cada 10 ms después.
 //
 // Si el proceso pid (el VMM, o el jailer que se hace él) ya no existe, no se
 // espera más: un VMM que muere al lanzarse (un ejecutable que no está, una
@@ -2899,9 +2896,12 @@ func (m *Manager) waitSocket(ctx context.Context, c *fc.Client, id string, pid i
 			}
 			return errors.New(msg)
 		}
-		paso := time.Millisecond
-		if time.Since(start) > 200*time.Millisecond {
+		paso := 100 * time.Microsecond
+		switch d := time.Since(start); {
+		case d > 200*time.Millisecond:
 			paso = 10 * time.Millisecond
+		case d > 10*time.Millisecond:
+			paso = time.Millisecond
 		}
 		select {
 		case <-ctx.Done():
@@ -4434,16 +4434,7 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 		// El warm también se descongela dentro de un jail, o el aislamiento se
 		// perdería justo en las descongelaciones —que son la mayoría del ciclo—.
 		// Mismo patrón que runFrom: poblar el chroot antes de cargar.
-		pid, sock, enCg, err = m.spawnJailed(mc.ID, netcfg, cg)
-		if err != nil {
-			return abortar(err)
-		}
-		crono.marca(&crono.p.SpawnMS)
-		c = fc.New(sock)
-		if err := m.waitSocket(ctx, c, mc.ID, pid); err != nil {
-			return abortar(err)
-		}
-		crono.marca(&crono.p.SocketMS)
+		//
 		// La imagen se resuelve igual que en runFrom: una imagen por capas no
 		// tiene $NAME.ext4, tiene su capa y la base de su familia. Enlazar la
 		// ruta monolítica fallaba con "no such file" en cuanto la imagen era por
@@ -4457,10 +4448,16 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 			toLink = append(toLink, m.volumePath(v.Name))
 		}
 		toLink = append(toLink, m.copyImages(mc)...)
-		if err := m.prepareJail(mc.ID, toLink...); err != nil {
+		pid, sock, enCg, err = m.spawnJailed(mc.ID, netcfg, cg, func() error { return m.prepareJail(mc.ID, toLink...) })
+		if err != nil {
 			return abortar(err)
 		}
 		crono.marca(&crono.p.SpawnMS)
+		c = fc.New(sock)
+		if err := m.waitSocket(ctx, c, mc.ID, pid); err != nil {
+			return abortar(err)
+		}
+		crono.marca(&crono.p.SocketMS)
 	} else {
 		pid, enCg, err = m.spawn(mc.ID, sock, netcfg, cg)
 		if err != nil {

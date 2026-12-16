@@ -327,7 +327,11 @@ func (m *Manager) jailerArgv(id string, netnsPath string) ([]string, error) {
 // que jailer ha hecho su preparación.
 //
 // cg es como en spawn: el cgroup en el que nace el proceso, si se puede.
-func (m *Manager) spawnJailed(id string, n *knet.Net, cg *os.File) (int, string, bool, error) {
+//
+// poblar enlaza en el jail lo que el VMM va a abrir. Corre a la vez que jailer
+// (que solo toca su binario, /dev y /run) y acaba antes de volver; si falla, el
+// VMM recién lanzado se mata.
+func (m *Manager) spawnJailed(id string, n *knet.Net, cg *os.File, poblar func() error) (int, string, bool, error) {
 	// jailer canonicaliza --chroot-base-dir antes de nada, así que tiene que
 	// existir. Si no se crea aquí, el primero en crearlo era el propio jailer
 	// (al hacer firecracker/<id>), y el segundo de dos arranques a la vez en
@@ -362,8 +366,11 @@ func (m *Manager) spawnJailed(id string, n *knet.Net, cg *os.File) (int, string,
 		logf.Close()
 		return 0, "", false, err
 	}
+	errPoblar := error(nil)
+	esperarPoblar := enParalelo(func() { errPoblar = poblar() })
 	cmd, enCg, err := arrancarEnCgroup(argv, logf, cg)
 	if err != nil {
+		esperarPoblar()
 		logf.Close()
 		return 0, "", false, fmt.Errorf("launching jailer: %w", err)
 	}
@@ -371,6 +378,7 @@ func (m *Manager) spawnJailed(id string, n *knet.Net, cg *os.File) (int, string,
 	// Firecracker queda huérfano (lo recoge init) y su PID, el del host, es
 	// el que deja apuntado jailer. Se vigila por pidfd como uno readoptado.
 	err = cmd.Wait()
+	esperarPoblar()
 	logf.Close()
 	if err != nil {
 		return 0, "", false, fmt.Errorf("jailer: %w", err)
@@ -378,6 +386,10 @@ func (m *Manager) spawnJailed(id string, n *knet.Net, cg *os.File) (int, string,
 	pid, err := m.pidDelHijo(id, argv)
 	if err != nil {
 		return 0, "", false, err
+	}
+	if errPoblar != nil {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+		return 0, "", false, errPoblar
 	}
 	if !vigilarSalida(pid, func() { m.vmmTermino(id, detalleEnjaulado) }) {
 		log.Printf("jailer: can't watch the VMM of %s (pid %d) for its exit; the watcher will notice it",
