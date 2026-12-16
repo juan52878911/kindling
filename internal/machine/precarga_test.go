@@ -22,9 +22,19 @@ func TestPrecargarParaConElCtx(t *testing.T) {
 	if err := os.WriteFile(path, datos, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if n := precargar(context.Background(), path); n != 8*precargaTrozo {
-		t.Fatalf("precargar leyó %d bytes de %d", n, 8*precargaTrozo)
+	// Recién escrito ya está en la caché: no hay nada que leer.
+	if n := precargar(context.Background(), path); n != 0 && bytesEnCache(path) == int64(len(datos)) {
+		t.Fatalf("precargar releyó %d bytes que ya estaban en la caché", n)
 	}
+	soltarDeCache(t, path)
+	fuera := int64(len(datos)) - bytesEnCache(path)
+	if n := precargar(context.Background(), path); n < fuera {
+		t.Fatalf("precargar leyó %d bytes de los %d que faltaban", n, fuera)
+	}
+	if n := bytesEnCache(path); fuera > 0 && n != int64(len(datos)) {
+		t.Errorf("quedaron en la caché %d bytes de %d", n, len(datos))
+	}
+	soltarDeCache(t, path)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if n := precargar(ctx, path); n != 0 {
@@ -67,4 +77,19 @@ func TestPrecargarEnFondoTieneTope(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
+}
+
+// soltarDeCache saca path de la caché de páginas; en tmpfs o macOS puede que
+// no salga.
+func soltarDeCache(t *testing.T, path string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := f.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	dropCache(path)
 }

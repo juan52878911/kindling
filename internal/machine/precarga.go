@@ -28,7 +28,7 @@ import (
 // Lee de trozo en trozo (precargaTrozo) y mira ctx entre uno y otro: un thaw
 // que aborta deja de leer en el acto, en vez de seguir trayendo hasta
 // precargaMaxBytes de un volcado que ya nadie va a cargar. Devuelve cuántos
-// bytes leyó.
+// bytes leyó: los que ya estaban en la caché no cuentan (faltanEnCache).
 func precargar(ctx context.Context, path string) int64 {
 	return precargarComo(ctx, path, path)
 }
@@ -61,28 +61,67 @@ func precargarComo(ctx context.Context, path, mapa string) int64 {
 		if err != nil {
 			hole = size
 		}
-		for p := data; p < hole; {
-			if ctx.Err() != nil {
-				return leidos
+		for p := data; p < hole; p += precargaVentana {
+			for _, t := range faltanEnCache(f, p, min(p+precargaVentana, hole)) {
+				n, seguir := leerTramo(ctx, f, t, buf)
+				leidos += n
+				if !seguir {
+					return leidos
+				}
 			}
-			n := int64(len(buf))
-			if hole-p < n {
-				n = hole - p
-			}
-			k, err := f.ReadAt(buf[:n], p)
-			if k <= 0 || (err != nil && k < int(n)) {
-				return leidos + int64(max(k, 0))
-			}
-			p += int64(k)
-			leidos += int64(k)
 		}
 		off = hole
 	}
 	return leidos
 }
 
-// precargaTrozo es lo que precargar lee de una vez.
-const precargaTrozo = 1 << 20
+// faltanEnCache son los tramos de f, dentro de [ini, fin), que no están en la
+// caché de páginas; todo, si no se sabe. Leer lo que ya está solo lo copia:
+// decenas de ms de CPU por despertar, justo mientras arranca el VMM.
+func faltanEnCache(f *os.File, ini, fin int64) (faltan []tramo) {
+	pag := int64(os.Getpagesize())
+	ini -= ini % pag
+	vec := paginasEnCache(f, ini, fin)
+	if vec == nil {
+		return []tramo{{ini, fin}}
+	}
+	for i, v := range vec {
+		if v&1 != 0 {
+			continue
+		}
+		p := ini + int64(i)*pag
+		if n := len(faltan); n > 0 && faltan[n-1].fin == p {
+			faltan[n-1].fin = min(p+pag, fin)
+		} else {
+			faltan = append(faltan, tramo{p, min(p+pag, fin)})
+		}
+	}
+	return faltan
+}
+
+// leerTramo lee t de f, para traerlo a la caché; false si hay que parar.
+func leerTramo(ctx context.Context, f *os.File, t tramo, buf []byte) (leidos int64, seguir bool) {
+	for p := t.ini; p < t.fin; {
+		if ctx.Err() != nil {
+			return leidos, false
+		}
+		n := min(int64(len(buf)), t.fin-p)
+		k, err := f.ReadAt(buf[:n], p)
+		leidos += int64(max(k, 0))
+		if k <= 0 || (err != nil && int64(k) < n) {
+			return leidos, false
+		}
+		p += int64(k)
+	}
+	return leidos, true
+}
+
+// precargaTrozo es lo que precargar lee de una vez, y precargaVentana de
+// cuánto en cuánto mira qué falta.
+const (
+	precargaTrozo   = 1 << 20
+	precargaVentana = 32 << 20
+)
 
 // precargasMax es cuántas precargas de thaw corren a la vez en el daemon.
 // Antes cada thaw lanzaba la suya sin tope: una tormenta de thaws (el gateway
