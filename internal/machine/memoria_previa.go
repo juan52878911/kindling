@@ -3,6 +3,7 @@ package machine
 import (
 	"context"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -19,30 +20,6 @@ import (
 // arman el fichero después, sobre una copia de lo que ya había. El resultado es
 // un volcado completo como cualquier otro, que no depende de nada más.
 
-// memoriaPrevia es lo que hay en disco de la RAM de una máquina en su última
-// carga o volcado: ficheros abiertos, de abajo arriba.
-type memoriaPrevia struct {
-	capas []*os.File
-	// mapeada: el VMM tiene mapeado justo eso, y por sus mapeos se sabe qué
-	// tramos ha devuelto desde entonces (ramDeSuFichero).
-	mapeada bool
-}
-
-func (p *memoriaPrevia) cerrar() {
-	for _, f := range p.capas {
-		f.Close()
-	}
-}
-
-// vivos son los tramos de las capas que siguen siendo RAM del invitado, con el
-// VMM pid en pausa.
-func (p *memoriaPrevia) vivos(pid int) []tramo {
-	if !p.mapeada {
-		return todoElFichero
-	}
-	return ramDeSuFichero(pid)
-}
-
 // memoriaCargada apunta desde qué volcado completo cuenta el VMM pid sus
 // páginas sucias: el que cargó (mapeada) o el último que hizo. Solo en memoria:
 // tras reiniciarse el daemon, el siguiente volcado es entero.
@@ -53,10 +30,34 @@ type memoriaCargada struct {
 	mapeada bool
 }
 
-func (m *Manager) apuntarMemoriaCargada(id string, pid int, ruta string, mapeada bool) {
-	if fi, err := os.Lstat(ruta); err == nil && fi.Mode().IsRegular() {
-		m.memoriaCargada.Store(id, memoriaCargada{pid, ruta, fi, mapeada})
+// mirarMemoria prepara el apunte de ruta. Quien va a lanzar un VMM sobre ella
+// lo llama antes: después, un VMM comprometido podría haberla cambiado en el
+// directorio de su máquina por un enlace a otro sitio.
+func (m *Manager) mirarMemoria(id, ruta string) memoriaCargada {
+	if m.alm != nil && nombreSeguro(id) == nil {
+		if dst, err := os.Readlink(ruta); err == nil && dst == filepath.Join(m.alm.dirInstancia(id), memFull) {
+			ruta = dst
+		}
 	}
+	c := memoriaCargada{ruta: ruta, mapeada: true}
+	if fi, err := os.Lstat(ruta); err == nil && fi.Mode().IsRegular() {
+		c.fi = fi
+	}
+	return c
+}
+
+func (m *Manager) apuntarMemoriaCargada(id string, pid int, c memoriaCargada) {
+	if c.fi != nil && pid > 0 {
+		c.pid = pid
+		m.memoriaCargada.Store(id, c)
+	}
+}
+
+// memoriaPrevia es el volcado completo desde el que cuenta el VMM de una
+// máquina, abierto.
+type memoriaPrevia struct {
+	memoriaCargada
+	f *os.File
 }
 
 // volcadoPrevio abre el volcado completo desde el que cuenta el VMM de mc, o
@@ -79,43 +80,22 @@ func (m *Manager) volcadoPrevio(mc *api.Machine) *memoriaPrevia {
 		f.Close()
 		return nil
 	}
-	return &memoriaPrevia{capas: []*os.File{f}, mapeada: c.mapeada}
+	return &memoriaPrevia{c, f}
 }
 
-// memoriaEnDisco es volcadoPrevio también para una copia: su base más lo
-// fundido en congelados anteriores.
-func (m *Manager) memoriaEnDisco(mc *api.Machine) *memoriaPrevia {
-	if mc.DiffBase == "" {
-		return m.volcadoPrevio(mc)
+// vivos son los tramos del volcado que siguen siendo RAM del invitado, con su
+// VMM en pausa.
+func (p *memoriaPrevia) vivos() []tramo {
+	if !p.mapeada {
+		return todoElFichero
 	}
-	dir := m.dir(mc.ID)
-	if !congelarEnDiff() || !huecosFiables(filepath.Dir(dir)) {
-		return nil
-	}
-	base, err := os.Open(mc.DiffBase)
-	if err != nil {
-		return nil
-	}
-	p := &memoriaPrevia{capas: []*os.File{base}, mapeada: true}
-	if _, err := os.Lstat(filepath.Join(dir, "mem.file")); os.IsNotExist(err) {
-		return p // no se ha congelado nunca
-	}
-	acum, err := m.fuenteDiff(mc.ID, dir)
-	if err == nil {
-		var f *os.File
-		if f, err = abrirPropio(acum, os.O_RDONLY); err == nil {
-			p.capas = append(p.capas, f)
-			return p
-		}
-	}
-	p.cerrar()
-	return nil
+	return ramDeSuFichero(p.pid)
 }
 
-// armarMemoria crea mem, un volcado completo: las capas de previa, solo en los
-// tramos vivos (los que el invitado no ha devuelto), y encima diff, que borra.
+// armarMemoria crea mem, un volcado completo: previa, solo en los tramos vivos
+// (los que el invitado no ha devuelto), y encima diff, que borra.
 // No sincroniza: quien necesita que sea durable lo hace con el resto.
-func armarMemoria(ctx context.Context, previa *memoriaPrevia, vivos []tramo, diff, mem string) (err error) {
+func armarMemoria(ctx context.Context, previa *os.File, vivos []tramo, diff, mem string) (err error) {
 	defer func() {
 		if rerr := os.Remove(diff); rerr != nil && err == nil {
 			err = rerr
@@ -150,13 +130,39 @@ func armarMemoria(ctx context.Context, previa *memoriaPrevia, vivos []tramo, dif
 	if err := f.Chmod(fi.Mode().Perm()); err != nil {
 		return err
 	}
-	for _, capa := range previa.capas {
-		if err := escribirTramos(ctx, capa, mem, vivos); err != nil {
-			return fmt.Errorf("copying the memory it started from: %w", err)
-		}
+	if err := escribirTramos(ctx, previa, mem, vivos); err != nil {
+		return fmt.Errorf("copying the memory it started from: %w", err)
 	}
 	if err := escribirDiff(ctx, diff, mem); err != nil {
 		return fmt.Errorf("writing what changed since: %w", err)
 	}
 	return nil
+}
+
+// actualizarFull pone al día mem.full en el almacén tras un freeze en
+// diferencial: es la misma memoria que tenía mapeada el VMM, y solo le falta lo
+// escrito desde entonces (los tramos nuevos del diff acumulado). Frente a
+// rehacerla (materializarFull), lo demás sigue en la caché de páginas y el
+// siguiente thaw no lo lee del disco. Solo con el volcado ya a salvo: el VMM,
+// en pausa y sin vuelta atrás, la tiene aún mapeada. "" si no se pudo: hay que
+// rehacerla.
+func (m *Manager) actualizarFull(ctx context.Context, mc *api.Machine, dir string, previa *memoriaPrevia, nuevos []tramo) string {
+	if previa == nil || m.alm == nil || m.cow.actual() != cowModoStore ||
+		previa.ruta != filepath.Join(m.alm.dirInstancia(mc.ID), memFull) {
+		return ""
+	}
+	acum, err := m.fuenteDiff(mc.ID, dir)
+	if err != nil {
+		return ""
+	}
+	f, err := abrirPropio(acum, os.O_RDONLY)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	if err := m.alm.actualizarMemoria(ctx, mc.ID, f, nuevos); err != nil {
+		log.Printf("warning: freeze %s: could not bring its memory for the next thaw up to date, building it again: %v", mc.Name, err)
+		return ""
+	}
+	return m.sellarFull(mc, previa.ruta, acum)
 }

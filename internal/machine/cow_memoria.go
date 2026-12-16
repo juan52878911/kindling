@@ -265,6 +265,27 @@ func (a *almacenCoW) memoriaInstancia(ctx context.Context, snap, src, diff, id s
 	return ruta, nil
 }
 
+// actualizarMemoria escribe en la memoria completa de la copia id los tramos ts
+// de diff. Si falla, lo escrito queda a medias: hay que borrarla.
+func (a *almacenCoW) actualizarMemoria(ctx context.Context, id string, diff *os.File, ts []tramo) error {
+	if err := nombreSeguro(id); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.montado {
+		return errors.New("the store is not mounted")
+	}
+	if _, libre, err := a.libreDentro(); err == nil && libre < tamTramos(ts)+libreMinimaAlmacen {
+		return &errAlmacenLleno{libre: libre}
+	}
+	ruta := filepath.Join(a.dirInstancia(id), memFull)
+	if err := escribirTramos(ctx, diff, ruta, ts); err != nil {
+		return err
+	}
+	return sincronizarPropio(ruta)
+}
+
 // borrarMemoriaInstancia quita la memoria de la copia id del almacén, y su
 // directorio si solo estaba para ella.
 func (a *almacenCoW) borrarMemoriaInstancia(id string) {

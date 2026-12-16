@@ -528,10 +528,10 @@ func (m *Manager) commit(ctx context.Context, ref, name string, replace bool, co
 	// ser "desde el dorado" (diff_volcado.go). Se olvida ANTES de pedirlo, y
 	// no solo si el commit sale bien: falle lo que falle a partir de aquí, la
 	// plantilla se reanuda con el mapa ya reiniciado.
-	previa := m.memoriaEnDisco(mc)
+	previa := m.volcadoPrevio(mc)
 	conSeguimiento := previa != nil
 	if conSeguimiento {
-		defer previa.cerrar()
+		defer previa.f.Close()
 	}
 	var vivos []tramo
 	m.olvidarDiffBase(mc.ID)
@@ -551,7 +551,7 @@ func (m *Manager) commit(ctx context.Context, ref, name string, replace bool, co
 			log.Printf("commit %s: couldn't dump only what changed, dumping all its memory: %v", mc.Name, err)
 			previa = nil
 		} else {
-			vivos = previa.vivos(mc.PID)
+			vivos = previa.vivos()
 		}
 	}
 	if previa == nil {
@@ -604,7 +604,7 @@ func (m *Manager) commit(ctx context.Context, ref, name string, replace bool, co
 		if err := os.Rename(memPath, diff); err != nil {
 			return nil, err
 		}
-		if err := armarMemoria(limpio, previa, vivos, diff, memPath); err != nil {
+		if err := armarMemoria(limpio, previa.f, vivos, diff, memPath); err != nil {
 			return nil, fmt.Errorf("putting the memory together: %w", err)
 		}
 		t.marca("assemble")
@@ -781,7 +781,9 @@ func (m *Manager) commit(ctx context.Context, ref, name string, replace bool, co
 	m.invalidateSnapCache(name)
 	hecho = true
 	if conSeguimiento && !deFork {
-		m.apuntarMemoriaCargada(mc.ID, mc.PID, memPath, false)
+		c := m.mirarMemoria(mc.ID, memPath)
+		c.mapeada = false
+		m.apuntarMemoriaCargada(mc.ID, mc.PID, c)
 	}
 	// Los digests se acaban de calcular sobre estos mismos ficheros: la
 	// primera restauración no tiene que volver a leerlos (1,4 s medidos en la
@@ -2246,6 +2248,7 @@ func (m *Manager) runFromUna(ctx context.Context, req api.RunRequest, ai *arranq
 	mc.MemShared = restaurarComparteMemoria
 	if enDiff {
 		mc.DiffBase = filepath.Join(snapDir, "mem.file")
+		m.apuntarMemoriaCargada(id, pid, m.mirarMemoria(id, mc.DiffBase))
 	}
 	m.socket[id] = sock
 	m.persist()

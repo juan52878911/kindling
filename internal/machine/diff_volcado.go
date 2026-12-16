@@ -115,12 +115,16 @@ func aplicarDiff(ctx context.Context, diffPath, dstPath string) error {
 	if err := escribirDiff(ctx, diffPath, dstPath); err != nil {
 		return err
 	}
+	return sincronizarPropio(dstPath)
+}
+
+func sincronizarPropio(ruta string) error {
 	// El fsync se queda aunque mem.full no tenga que sobrevivir a un corte:
 	// es lo único que dice si la escritura llegó al disco. Un error de
 	// escritura diferido (EIO) sin él no se ve, y si la caché suelta esas
 	// páginas el VMM leería las viejas: memoria del invitado corrupta sin
 	// aviso.
-	out, err := abrirPropio(dstPath, os.O_RDWR)
+	out, err := abrirPropio(ruta, os.O_RDWR)
 	if err != nil {
 		return err
 	}
@@ -351,16 +355,24 @@ func (m *Manager) materializarFull(ctx context.Context, mc *api.Machine, dir str
 	}
 	snap := filepath.Base(filepath.Dir(mc.DiffBase))
 	ruta, err := m.alm.memoriaInstancia(ctx, snap, mc.DiffBase, acum, mc.ID, m.cow.gibs(), nil)
-	if err == nil {
-		var h string
-		if h, err = huellaFull(ruta, acum, mc.DiffBase); err == nil {
-			if err = m.alm.marcarFullListo(mc.ID, h); err == nil {
-				return ruta
-			}
-		}
-		m.alm.borrarMemoriaInstancia(mc.ID)
+	if err != nil {
+		log.Printf("warning: freeze %s: could not build its memory for the next thaw ahead of time: %v", mc.Name, err)
+		return ""
 	}
-	log.Printf("warning: freeze %s: could not build its memory for the next thaw ahead of time: %v", mc.Name, err)
+	return m.sellarFull(mc, ruta, acum)
+}
+
+// sellarFull da por buena la memoria completa ruta, que sale de acum: el
+// siguiente thaw la toma tal cual (fullDeCongelar). "" y la borra si no puede.
+func (m *Manager) sellarFull(mc *api.Machine, ruta, acum string) string {
+	h, err := huellaFull(ruta, acum, mc.DiffBase)
+	if err == nil {
+		if err = m.alm.marcarFullListo(mc.ID, h); err == nil {
+			return ruta
+		}
+	}
+	m.alm.borrarMemoriaInstancia(mc.ID)
+	log.Printf("warning: freeze %s: could not keep its memory for the next thaw: %v", mc.Name, err)
 	return ""
 }
 

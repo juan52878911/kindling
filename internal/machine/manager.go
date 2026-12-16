@@ -3013,11 +3013,9 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	}
 	// O, si despertó de su propio volcado, uno completo armado con él y lo
 	// escrito desde entonces (memoria_previa.go).
-	var previa *memoriaPrevia
-	if !enDiff {
-		if previa = m.volcadoPrevio(mc); previa != nil {
-			defer previa.cerrar()
-		}
+	previa := m.volcadoPrevio(mc)
+	if previa != nil {
+		defer previa.f.Close()
 	}
 	necesario := max(mc.MemMiB, mc.MemMaxMiB)
 	if enDiff {
@@ -3192,18 +3190,18 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	// Con plazo propio (lento): el de 30 s del cliente no alcanza para volcar
 	// varios GiB, y cortarlo no para a Firecracker (F-01, ver plazoVolcado).
 	var verr error
+	// Desde aquí el mapa de sucias del VMM ya no cuenta desde ahí.
+	m.memoriaCargada.Delete(mc.ID)
 	var vivos []tramo
 	if enDiff {
 		verr = lento.SnapshotDiff(ctx, snapPath, memPath)
 	} else {
-		// Desde aquí el mapa de sucias del VMM ya no cuenta desde ahí.
-		m.memoriaCargada.Delete(mc.ID)
 		if previa != nil {
 			if err := lento.SnapshotDiff(ctx, snapPath, memPath); err != nil {
 				log.Printf("freeze %s: couldn't dump only what changed, dumping all its memory: %v", mc.Name, err)
 				previa = nil
 			} else {
-				vivos = previa.vivos(mc.PID)
+				vivos = previa.vivos()
 			}
 		}
 		if previa == nil {
@@ -3263,6 +3261,7 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 			memPath = filepath.Join(dir, memName)
 		}
 	}
+	var nuevos []tramo
 	if enDiff {
 		// Todo lo escrito desde el dorado, en un solo mem.file
 		// (diff_volcado.go). Si no se puede, la máquina sigue como estaba —
@@ -3272,6 +3271,9 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 		acum := filepath.Join(dir, "mem.file")
 		if diffAlmacen != "" {
 			acum = m.alm.acumuladoDiff(mc.ID)
+		}
+		if previa != nil {
+			nuevos = tramosConDatos(memPath)
 		}
 		if err := fusionarDiff(ctx, dir, memPath, acum); err != nil {
 			m.borrarVolcadoParcial(mc.ID, false, dir)
@@ -3292,7 +3294,7 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 		if previa != nil {
 			nueva = filepath.Join(dir, memFull)
 			_ = os.Remove(nueva)
-			err = armarMemoria(ctx, previa, vivos, memPath, nueva)
+			err = armarMemoria(ctx, previa.f, vivos, memPath, nueva)
 		}
 		memPath = filepath.Join(dir, "mem.file")
 		if err == nil {
@@ -3357,14 +3359,21 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	// un commit, con el diff apagado o sin base) lo dejaría ahí, y son GiB por
 	// copia dormida en ext4.
 	_ = os.Remove(filepath.Join(dir, memFull))
-	m.borrarMemoriaAlmacen(mc.ID)
 	// La memoria que cargará el siguiente thaw, ya hecha (con el almacén):
-	// construirla aquí corre en segundo plano del despertar.
-	full := ""
-	if enDiff {
-		full = m.materializarFull(ctx, mc, dir)
-		traza.paso("full")
+	// construirla aquí corre en segundo plano del despertar. Si despertó de
+	// una, se pone al día esa.
+	full, alDia := "", false
+	if enDiff && nuevos != nil {
+		full = m.actualizarFull(ctx, mc, dir, previa, nuevos)
+		alDia = full != ""
 	}
+	if !alDia {
+		m.borrarMemoriaAlmacen(mc.ID)
+		if enDiff {
+			full = m.materializarFull(ctx, mc, dir)
+		}
+	}
+	traza.paso("full")
 
 	// Firecracker vuelca la memoria entera, pero en una microVM recién arrancada
 	// la mayor parte son páginas a cero. Perforarlas deja el fichero disperso: el
@@ -3398,7 +3407,8 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	traza.paso("huecos")
 	// Ahora, mientras muere el VMM, lo que esta copia ha escrito alguna vez,
 	// que es casi todo lo que tocará al despertar. El resto, en segundo plano
-	// y con turno (precargarEnFondo): ocupa más y el freeze no lo espera.
+	// y con turno (precargarEnFondo): ocupa más y el freeze no lo espera. Si
+	// solo se puso al día, sigue en la caché lo que usó.
 	switch {
 	case full != "":
 		dropCache(memPath)
@@ -3406,7 +3416,9 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 			dropCache(full)
 		} else {
 			precargarComo(context.Background(), full, memPath)
-			precargarEnFondo(context.Background(), full)
+			if !alDia {
+				precargarEnFondo(context.Background(), full)
+			}
 		}
 	case allocatedBytes(memPath) > cacheTibiaMaxBytes:
 		dropCache(memPath)
@@ -4261,6 +4273,8 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 		memPath = full
 		crono.marcaMemoria(tm)
 	}
+	// Antes de lanzar el VMM (mirarMemoria).
+	cargada := m.mirarMemoria(mc.ID, memPath)
 	// La precarga de abajo, que se corta si el thaw falla (soltarFull y
 	// abortar): leer un volcado que ya nadie va a cargar solo quita disco al
 	// resto. Sin el ctx de la petición: tras un thaw que sale bien, la
@@ -4614,8 +4628,8 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 	// Lo que reentregarCredenciales anotó en la copia.
 	cur.CredentialAnyDatabase = mc.CredentialAnyDatabase
 	m.socket[mc.ID] = sock
-	if seguir && base == "" {
-		m.apuntarMemoriaCargada(mc.ID, pid, filepath.Join(dir, "mem.file"), true)
+	if seguir {
+		m.apuntarMemoriaCargada(mc.ID, pid, cargada)
 	}
 	m.persist()
 	out := *cur

@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,41 +13,36 @@ import (
 	"github.com/juan52878911/kindling/internal/events"
 )
 
-// Las capas se aplican de abajo arriba, una página que el invitado puso a cero
-// sale a cero y la base no se toca.
+// Lo que cambió va encima del volcado previo, una página que el invitado puso a
+// cero sale a cero y el previo no se toca.
 func TestArmarMemoria(t *testing.T) {
 	dir := t.TempDir()
 	if !huecosFiables(dir) {
 		t.Skip("el sistema de ficheros no distingue huecos")
 	}
-	base, acum, mem := filepath.Join(dir, "base"), filepath.Join(dir, "acum"), filepath.Join(dir, "mem.file")
-	A, B, C, D, E, cero := paginaDe('A'), paginaDe('B'), paginaDe('C'), paginaDe('D'), paginaDe('E'), make([]byte, pagina)
+	base, mem := filepath.Join(dir, "base"), filepath.Join(dir, "mem.file")
+	A, B, C, E, cero := paginaDe('A'), paginaDe('B'), paginaDe('C'), paginaDe('E'), make([]byte, pagina)
 	escribirPaginas(t, base, A, B, C, nil)
 	if err := os.Link(base, filepath.Join(dir, "jail")); err != nil { // los jails la enlazan
 		t.Fatal(err)
 	}
-	escribirPaginas(t, acum, nil, D, cero, nil)
-	escribirPaginas(t, mem, nil, E, nil, B)
+	escribirPaginas(t, mem, nil, E, cero, B)
 	if err := os.Chmod(mem, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	armar := func(vivos []tramo, capas ...string) error {
-		previa := &memoriaPrevia{}
-		defer previa.cerrar()
-		for _, c := range capas {
-			f, err := os.Open(c)
-			if err != nil {
-				t.Fatal(err)
-			}
-			previa.capas = append(previa.capas, f)
+	armar := func(vivos []tramo) error {
+		previa, err := os.Open(base)
+		if err != nil {
+			t.Fatal(err)
 		}
+		defer previa.Close()
 		diff := filepath.Join(dir, memDiff)
 		if err := os.Rename(mem, diff); err != nil {
 			t.Fatal(err)
 		}
 		return armarMemoria(context.Background(), previa, vivos, diff, mem)
 	}
-	if err := armar(todoElFichero, base, acum); err != nil {
+	if err := armar(todoElFichero); err != nil {
 		t.Fatal(err)
 	}
 	for i, q := range [][]byte{A, E, cero, B} {
@@ -66,12 +62,12 @@ func TestArmarMemoria(t *testing.T) {
 		t.Errorf("permisos %v, quería los del volcado", fi.Mode().Perm())
 	}
 
-	// Lo que el invitado devolvió no sale de las capas.
+	// Lo que el invitado devolvió no sale del volcado previo.
 	if err := os.Remove(mem); err != nil {
 		t.Fatal(err)
 	}
 	escribirPaginas(t, mem, nil, nil, nil, nil)
-	if err := armar([]tramo{{0, pagina}, {2 * pagina, 1 << 40}}, base); err != nil {
+	if err := armar([]tramo{{0, pagina}, {2 * pagina, 1 << 40}}); err != nil {
 		t.Fatal(err)
 	}
 	for i, q := range [][]byte{A, cero, C, cero} {
@@ -84,7 +80,7 @@ func TestArmarMemoria(t *testing.T) {
 	escribirPaginas(t, filepath.Join(dir, memDiff), A)
 	ctx, cancelar := context.WithCancel(context.Background())
 	cancelar()
-	if err := armarMemoria(ctx, &memoriaPrevia{}, nil, filepath.Join(dir, memDiff), filepath.Join(dir, "nueva")); err == nil {
+	if err := armarMemoria(ctx, nil, todoElFichero, filepath.Join(dir, memDiff), filepath.Join(dir, "nueva")); err == nil {
 		t.Error("cancelada tenía que fallar")
 	}
 	if existe(filepath.Join(dir, memDiff)) || existe(filepath.Join(dir, "nueva")) {
@@ -110,7 +106,9 @@ func TestCommitDeUnaCopia(t *testing.T) {
 		escribirPaginas(t, base, A, B, C)
 		m.mu.Lock()
 		m.byID[id].DiffBase = base
+		pid := m.byID[id].PID
 		m.mu.Unlock()
+		m.apuntarMemoriaCargada(id, pid, m.mirarMemoria(id, base))
 		if falla {
 			falso.fallar(http.MethodPut, "/snapshot/create", http.StatusBadRequest, "no diff")
 		}
@@ -175,13 +173,20 @@ func TestFreezeDesdeSuPropioVolcado(t *testing.T) {
 			mem := filepath.Join(dir, "mem.file")
 			escribirPaginas(t, mem, A, B, C)
 			falso := nuevoFcFalso(t)
+			vmm := exec.Command("sleep", "60")
+			if err := vmm.Start(); err != nil {
+				t.Fatal(err)
+			}
+			go func() { _ = vmm.Wait() }()
+			t.Cleanup(func() { _ = vmm.Process.Kill() })
 			mc := m.addForTest(id)
 			m.mu.Lock()
 			mc.MemMiB = 1
 			m.socket[id] = falso.Sock
+			mc.PID = vmm.Process.Pid
 			pid := mc.PID
 			m.mu.Unlock()
-			m.apuntarMemoriaCargada(id, pid, mem, true)
+			m.apuntarMemoriaCargada(id, pid, m.mirarMemoria(id, mem))
 			quiere := "Diff"
 			switch caso {
 			case "falla":
@@ -189,7 +194,7 @@ func TestFreezeDesdeSuPropioVolcado(t *testing.T) {
 				falso.fallar(http.MethodPut, "/snapshot/create", http.StatusBadRequest, "no diff")
 			case "otro VMM":
 				quiere = "Full"
-				m.apuntarMemoriaCargada(id, pid+1, mem, true)
+				m.apuntarMemoriaCargada(id, pid+1, m.mirarMemoria(id, mem))
 			case "otro fichero":
 				quiere = "Full"
 				if err := os.Rename(mem, mem+".viejo"); err != nil {

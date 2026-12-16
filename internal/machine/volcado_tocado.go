@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/juan52878911/kindling/internal/fc"
 )
@@ -184,4 +185,34 @@ func ramDeSuFichero(pid int) []tramo {
 	// Ni lo de después del último.
 	out[len(out)-1].fin = math.MaxInt64
 	return out
+}
+
+// tramosConDatos son los tramos de ruta que no son huecos; nil si no se sabe.
+func tramosConDatos(ruta string) []tramo {
+	f, err := abrirPropio(ruta, os.O_RDONLY)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	ts := []tramo{}
+	for off := int64(0); ; {
+		data, err := f.Seek(off, seekData)
+		if errors.Is(err, syscall.ENXIO) {
+			return ts
+		}
+		if err != nil {
+			return nil
+		}
+		if off, err = f.Seek(data, seekHole); err != nil {
+			return nil
+		}
+		ts = append(ts, tramo{data, off})
+	}
+}
+
+func tamTramos(ts []tramo) (n int64) {
+	for _, t := range ts {
+		n += t.fin - t.ini
+	}
+	return n
 }
