@@ -180,7 +180,9 @@ func esperarDesinflado(ctx context.Context, c *fc.Client, baseMiB int) {
 }
 
 // esperarGlobo espera, como mucho plazo, a que el globo se acerque al
-// objetivo, y devuelve a cuánto llegó (ActualMiB) según el invitado.
+// objetivo, y devuelve a cuánto llegó (ActualMiB) según el invitado. Los
+// últimos MiB no se esperan: el driver, al quedarse sin páginas libres, duerme
+// 200 ms antes de seguir.
 func esperarGlobo(ctx context.Context, c *fc.Client, targetMiB int, plazo time.Duration) int {
 	deadline := time.Now().Add(plazo)
 	actual := 0
@@ -198,7 +200,7 @@ func esperarGlobo(ctx context.Context, c *fc.Client, targetMiB int, plazo time.D
 		select {
 		case <-ctx.Done():
 			return actual
-		case <-time.After(50 * time.Millisecond):
+		case <-time.After(5 * time.Millisecond):
 		}
 	}
 }
