@@ -151,3 +151,49 @@ func TestDependenciasELFHechoAMano(t *testing.T) {
 		}
 	}
 }
+
+// De un ELF se leen sus segmentos cargables, sin los objetos de datos enormes
+// ni lo que el kernel no mapea; lo que no se entiende se lee entero.
+func TestTramosELF(t *testing.T) {
+	const mib = 1 << 20
+	crear := func(retocar func(*elf.Header64, []elf.Prog64, *elf.Section64, *elf.Sym64)) (*bytes.Reader, int64) {
+		h := elf.Header64{Phoff: 64, Phnum: 2, Shoff: 512, Shnum: 1, Shentsize: 64}
+		copy(h.Ident[:], elf.ELFMAG+"\x02\x01\x01")
+		progs := []elf.Prog64{
+			{Type: uint32(elf.PT_LOAD), Vaddr: 0x400000, Filesz: 8192},
+			{Type: uint32(elf.PT_LOAD), Off: 8192, Vaddr: 0x800000, Filesz: 3 * mib},
+		}
+		sec := elf.Section64{Type: uint32(elf.SHT_DYNSYM), Off: 1024, Size: elf.Sym64Size, Entsize: elf.Sym64Size}
+		sim := elf.Sym64{Info: byte(elf.STT_OBJECT), Value: 0x800000 + 100, Size: 2 * mib}
+		if retocar != nil {
+			retocar(&h, progs, &sec, &sim)
+		}
+		b := make([]byte, 5*mib)
+		for pos, v := range map[int]any{0: h, 64: progs, 512: sec, 1024: sim} {
+			_, _ = binary.Encode(b[pos:], binary.LittleEndian, v)
+		}
+		return bytes.NewReader(b), int64(len(b))
+	}
+	fin := int64(8192 + 3*mib)
+	sinObjeto := []tramoFichero{{0, 8192}, {8192, fin}}
+	entero := []tramoFichero{{0, 5 * mib}}
+	for _, c := range []struct {
+		nombre  string
+		retocar func(*elf.Header64, []elf.Prog64, *elf.Section64, *elf.Sym64)
+		quiere  []tramoFichero
+	}{
+		{"con un objeto enorme", nil, []tramoFichero{{0, 8192}, {8192, 12288}, {8192 + 2*mib, fin}}},
+		{"con un objeto pequeño", func(_ *elf.Header64, _ []elf.Prog64, _ *elf.Section64, y *elf.Sym64) { y.Size = 1000 }, sinObjeto},
+		{"con una función enorme", func(_ *elf.Header64, _ []elf.Prog64, _ *elf.Section64, y *elf.Sym64) { y.Info = byte(elf.STT_FUNC) }, sinObjeto},
+		{"objeto que se sale", func(_ *elf.Header64, _ []elf.Prog64, _ *elf.Section64, y *elf.Sym64) { y.Size = 1 << 63 }, sinObjeto},
+		{"secciones fuera", func(h *elf.Header64, _ []elf.Prog64, _ *elf.Section64, _ *elf.Sym64) { h.Shoff = 1 << 63 }, sinObjeto},
+		{"tabla que miente", func(_ *elf.Header64, _ []elf.Prog64, s *elf.Section64, _ *elf.Sym64) { s.Off, s.Size = 1<<62, 1<<64-1 }, sinObjeto},
+		{"segmento fuera", func(_ *elf.Header64, p []elf.Prog64, _ *elf.Section64, _ *elf.Sym64) { p[1].Filesz = 1 << 62 }, entero},
+		{"segmentos pisándose", func(_ *elf.Header64, p []elf.Prog64, _ *elf.Section64, _ *elf.Sym64) { p[1].Off = 4096 }, entero},
+		{"no es un ELF", func(h *elf.Header64, _ []elf.Prog64, _ *elf.Section64, _ *elf.Sym64) { h.Ident[0] = 0 }, entero},
+	} {
+		if v := tramosELF(crear(c.retocar)); !slices.Equal(v, c.quiere) {
+			t.Errorf("%s: %v, quería %v", c.nombre, v, c.quiere)
+		}
+	}
+}

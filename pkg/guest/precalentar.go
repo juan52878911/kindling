@@ -11,6 +11,9 @@ package guest
 // de la imagen y sus bibliotecas: entran en el volcado, las copias los
 // comparten y además arrancan sin leerlos del disco.
 //
+// De un ELF se lee solo lo que el kernel mapea al ejecutarlo, y sin sus tablas
+// de datos enormes: lo demás es disco del snapshot que nadie usa (tramosELF).
+//
 // Solo LEE ficheros de la imagen, los mismos que tiene cualquiera que la
 // arranque: no ejecuta nada, y no entra nada de ninguna máquina.
 
@@ -76,19 +79,29 @@ func (p *precalentador) fichero(ctx context.Context, f string) {
 	}
 	st, err := os.Stat(real)
 	// Los de tamaño 0 incluyen los de /proc, que pueden no acabar de leerse.
-	if err != nil || !st.Mode().IsRegular() || st.Size() == 0 || st.Size() > p.quedan {
+	if err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
 		return
 	}
-	p.vistos[real] = true
 	h, err := os.Open(real)
 	if err != nil {
 		return
 	}
 	defer h.Close()
+	tramos := tramosELF(h, st.Size())
+	var total int64
+	for _, t := range tramos {
+		total += t.fin - t.ini
+	}
+	if total > p.quedan {
+		return
+	}
+	p.vistos[real] = true
 	necesita := dependencias(h)
-	n, _ := io.Copy(io.Discard, lectorCtx{ctx, io.NewSectionReader(h, 0, st.Size())})
-	p.leido += n
-	p.quedan -= n
+	for _, t := range tramos {
+		n, _ := io.Copy(io.Discard, lectorCtx{ctx, io.NewSectionReader(h, t.ini, t.fin-t.ini)})
+		p.leido += n
+		p.quedan -= n
+	}
 	for _, d := range necesita {
 		if d == "" {
 			continue
@@ -118,19 +131,12 @@ func existeRegular(f string) bool {
 // imagen: debug/elf descomprime secciones y carga tablas enteras, y con un ELF
 // hecho a propósito eso agota la memoria del invitado.
 func dependencias(f io.ReaderAt) []string {
-	var h elf.Header64
-	if !leerEn(f, 0, &h) || string(h.Ident[:4]) != elf.ELFMAG {
+	_, progs, ok := cabeceraELF(f)
+	if !ok {
 		linea, _ := bufio.NewReader(io.NewSectionReader(f, 0, 256)).ReadString('\n')
 		if c := strings.Fields(strings.TrimPrefix(linea, "#!")); strings.HasPrefix(linea, "#!") {
 			return c[:min(1, len(c))]
 		}
-		return nil
-	}
-	if h.Ident[elf.EI_CLASS] != byte(elf.ELFCLASS64) || h.Ident[elf.EI_DATA] != byte(elf.ELFDATA2LSB) {
-		return nil
-	}
-	progs := make([]elf.Prog64, min(h.Phnum, 64))
-	if !leerEn(f, int64(h.Phoff), progs) {
 		return nil
 	}
 	var libs []string
@@ -164,6 +170,112 @@ func dependencias(f io.ReaderAt) []string {
 		}
 	}
 	return libs
+}
+
+// tramoFichero es [ini, fin) de un fichero.
+type tramoFichero struct{ ini, fin int64 }
+
+const (
+	// objetoEnorme es desde qué tamaño un objeto de datos de un ejecutable no
+	// se lee por adelantado. Son tablas de las que cada programa mira unas
+	// pocas páginas: en node, 32 de sus 108 MiB son los datos de ICU.
+	objetoEnorme = 1 << 20
+	// maxSimbolos acota la tabla de símbolos que se recorre (node: 90.000).
+	maxSimbolos = 1 << 20
+)
+
+// tramosELF son los trozos de f que merece la pena leer: de un ELF, sus
+// segmentos PT_LOAD (fuera quedan los símbolos de depuración, 16 MiB en node)
+// menos los objetos de datos enormes; de lo demás, o de un ELF que no se
+// entiende, el fichero entero.
+func tramosELF(f io.ReaderAt, tam int64) []tramoFichero {
+	entero := []tramoFichero{{0, tam}}
+	h, progs, ok := cabeceraELF(f)
+	if !ok {
+		return entero
+	}
+	var cargados []tramoFichero
+	for _, p := range progs {
+		if elf.ProgType(p.Type) != elf.PT_LOAD || p.Filesz == 0 {
+			continue
+		}
+		if p.Off > uint64(tam) || p.Filesz > uint64(tam)-p.Off {
+			return entero
+		}
+		t := tramoFichero{int64(p.Off), int64(p.Off + p.Filesz)}
+		if n := len(cargados); n > 0 && t.ini < cargados[n-1].fin {
+			return entero // el estándar los pone en orden y sin pisarse
+		}
+		cargados = append(cargados, t)
+	}
+	if len(cargados) == 0 {
+		return entero
+	}
+	for _, o := range objetosEnormes(f, h, progs) {
+		cargados = quitarTramo(cargados, o)
+	}
+	return cargados
+}
+
+// quitarTramo devuelve ts sin las páginas que caen enteras dentro de o.
+func quitarTramo(ts []tramoFichero, o tramoFichero) []tramoFichero {
+	const pagina = 4096
+	o.ini, o.fin = (o.ini+pagina-1)&^(pagina-1), o.fin&^(pagina-1)
+	var out []tramoFichero
+	for _, t := range ts {
+		if a := (tramoFichero{t.ini, min(t.fin, o.ini)}); a.ini < a.fin {
+			out = append(out, a)
+		}
+		if b := (tramoFichero{max(t.ini, o.fin), t.fin}); b.ini < b.fin && o.ini < o.fin {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// objetosEnormes son los objetos de datos de objetoEnorme o más que nombra la
+// tabla de símbolos dinámica, como posiciones del fichero.
+func objetosEnormes(f io.ReaderAt, h elf.Header64, progs []elf.Prog64) []tramoFichero {
+	secs := make([]elf.Section64, min(h.Shnum, 256))
+	if h.Shentsize != uint16(binary.Size(elf.Section64{})) || !leerEn(f, int64(h.Shoff), secs) {
+		return nil
+	}
+	var out []tramoFichero
+	for _, s := range secs {
+		if elf.SectionType(s.Type) != elf.SHT_DYNSYM || s.Entsize != elf.Sym64Size || s.Off > 1<<62 {
+			continue
+		}
+		n := min(s.Size/s.Entsize, maxSimbolos)
+		r := bufio.NewReaderSize(io.NewSectionReader(f, int64(s.Off), int64(n)*elf.Sym64Size), 256<<10)
+		var b [elf.Sym64Size]byte
+		for range n {
+			if _, err := io.ReadFull(r, b[:]); err != nil {
+				return out
+			}
+			valor, tam := binary.LittleEndian.Uint64(b[8:]), binary.LittleEndian.Uint64(b[16:])
+			if tam < objetoEnorme || elf.ST_TYPE(b[4]) != elf.STT_OBJECT {
+				continue
+			}
+			for _, p := range progs {
+				if elf.ProgType(p.Type) == elf.PT_LOAD && valor >= p.Vaddr && valor-p.Vaddr < p.Filesz &&
+					tam <= p.Filesz-(valor-p.Vaddr) && len(out) < maxFicherosPrecalentar {
+					out = append(out, tramoFichero{int64(p.Off + valor - p.Vaddr), int64(p.Off + valor - p.Vaddr + tam)})
+				}
+			}
+		}
+	}
+	return out
+}
+
+// cabeceraELF lee la cabecera y los segmentos de un ELF de 64 bits little
+// endian; ok es false si f no lo es.
+func cabeceraELF(f io.ReaderAt) (h elf.Header64, progs []elf.Prog64, ok bool) {
+	if !leerEn(f, 0, &h) || string(h.Ident[:4]) != elf.ELFMAG ||
+		h.Ident[elf.EI_CLASS] != byte(elf.ELFCLASS64) || h.Ident[elf.EI_DATA] != byte(elf.ELFDATA2LSB) {
+		return h, nil, false
+	}
+	progs = make([]elf.Prog64, min(h.Phnum, 64))
+	return h, progs, leerEn(f, int64(h.Phoff), progs)
 }
 
 func leerEn(f io.ReaderAt, pos int64, v any) bool {
