@@ -26,6 +26,8 @@ func (m *montaje) conectarConWatch(t *testing.T) func() {
 		t.Fatal("the host does not watch")
 	}
 	m.fs.attach(s)
+	// Tras otra sesión, caché corta hasta que el notificador lo invalida todo.
+	waitUntil(t, "the caches of the previous session to be invalidated", func() bool { return !m.fs.perdidos.Load() })
 	return func() { cancel(); b.Close(); <-done }
 }
 
