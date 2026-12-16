@@ -42,8 +42,17 @@ func procFalso(t *testing.T, pid int, swap, mapas string) {
 
 func escribirSwapFalso(t *testing.T, pid int, swap string) {
 	t.Helper()
-	p := filepath.Join(procRaiz, strconv.Itoa(pid), "status")
-	if err := os.WriteFile(p, []byte("Name:\tfirecracker\nVmRSS:\t 900 kB\n"+swap+"Threads:\t3\n"), 0o644); err != nil {
+	dir := filepath.Join(procRaiz, strconv.Itoa(pid))
+	if err := os.WriteFile(filepath.Join(dir, "status"), []byte("Name:\tfirecracker\nVmRSS:\t 900 kB\n"+swap+"Threads:\t3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	escribirSwapExactoFalso(t, pid, strings.TrimPrefix(swap, "Vm"))
+}
+
+func escribirSwapExactoFalso(t *testing.T, pid int, swap string) {
+	t.Helper()
+	p := filepath.Join(procRaiz, strconv.Itoa(pid), "smaps_rollup")
+	if err := os.WriteFile(p, []byte("00400000-7ff000000000 ---p 00000000 00:00 0 [rollup]\nRss:  900 kB\n"+swap+"SwapPss:  0 kB\nLocked:  0 kB\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -65,6 +74,17 @@ func TestRAMAnonimaSinSwap(t *testing.T) {
 		procFalso(t, 77, c.swap, c.mapas)
 		if got := ramAnonimaSinSwap(77); got != c.quiere {
 			t.Errorf("%s: %v, quería %v", nombre, got, c.quiere)
+		}
+	}
+	// El contador de status es aproximado: manda smaps_rollup.
+	for _, exacto := range []string{"Swap:\t 64 kB\n", ""} {
+		procFalso(t, 77, sinSwap, mapasEnFrio)
+		if err := os.Remove(filepath.Join(procRaiz, "77", "smaps_rollup")); err != nil {
+			t.Fatal(err)
+		}
+		escribirSwapExactoFalso(t, 77, exacto)
+		if ramAnonimaSinSwap(77) {
+			t.Errorf("con %q en smaps_rollup la dio por residente", exacto)
 		}
 	}
 	if ramAnonimaSinSwap(0) || ramAnonimaSinSwap(78) {

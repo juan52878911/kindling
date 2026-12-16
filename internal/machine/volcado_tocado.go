@@ -64,8 +64,7 @@ func ramAnonimaSinSwap(pid int) bool {
 	if err != nil {
 		return false
 	}
-	_, resto, hay := strings.Cut(string(b), "\nVmSwap:")
-	if campos := strings.Fields(resto); !hay || len(campos) == 0 || campos[0] != "0" {
+	if !ceroKB(b, "VmSwap:") {
 		return false
 	}
 	maps, err := mapeosEscribibles(dir)
@@ -80,7 +79,21 @@ func ramAnonimaSinSwap(pid int) bool {
 			return false
 		}
 	}
-	return len(maps) > 0
+	if len(maps) == 0 {
+		return false
+	}
+	// VmSwap es un contador aproximado: en los kernels que lo llevan por CPU
+	// puede decir 0 con unas decenas de páginas fuera. smaps_rollup recorre las
+	// tablas de páginas, que es lo exacto y lo caro; por eso va al final.
+	b, err = os.ReadFile(filepath.Join(dir, "smaps_rollup"))
+	return err == nil && ceroKB(b, "Swap:")
+}
+
+// ceroKB dice si la línea campo de un fichero de /proc está y vale cero.
+func ceroKB(b []byte, campo string) bool {
+	_, resto, hay := strings.Cut(string(b), "\n"+campo)
+	c := strings.Fields(resto)
+	return hay && len(c) > 0 && c[0] == "0"
 }
 
 // mapeo es un tramo escribible de la memoria de un VMM.
