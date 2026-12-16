@@ -18,7 +18,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,6 +25,7 @@ import (
 
 	"github.com/juan52878911/kindling/internal/transport"
 	"github.com/juan52878911/kindling/pkg/config"
+	"github.com/juan52878911/kindling/pkg/lazyre"
 )
 
 // agenteDaemon es el agente de launchd del daemon.
@@ -37,7 +37,7 @@ type agenteDaemon struct {
 func (a agenteDaemon) dominio() string { return "gui/" + strconv.Itoa(os.Getuid()) }
 
 // etiquetaValida es una etiqueta de launchd sin nada que haya que escapar.
-var etiquetaValida = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+var etiquetaValida = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 // agenteDaemonMac es el agente que usan `kling up` y `kling up -install`.
 func agenteDaemonMac() (agenteDaemon, error) {
@@ -147,8 +147,8 @@ const frenoAgente = 30 * time.Second
 // kling: un plist instalado que solo difiere en ellas (o en los comentarios) es
 // de kling y se reemplaza; cualquier otra diferencia es de quien lo ajustó.
 var (
-	reComentarioPlist = regexp.MustCompile(`(?s)<!--.*?-->`)
-	reClaveMigrable   = regexp.MustCompile(`<key>(ThrottleInterval|ProcessType|ExitTimeOut)</key>\s*<(integer|string)>[^<]*</(integer|string)>`)
+	reComentarioPlist = lazyre.New(`(?s)<!--.*?-->`)
+	reClaveMigrable   = lazyre.New(`<key>(ThrottleInterval|ProcessType|ExitTimeOut)</key>\s*<(integer|string)>[^<]*</(integer|string)>`)
 )
 
 func plistSinMigrables(s string) string {

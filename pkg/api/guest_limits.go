@@ -3,10 +3,11 @@ package api
 import (
 	"fmt"
 	"math"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/juan52878911/kindling/pkg/lazyre"
 )
 
 // Los ulimits y sysctls del servicio (ServiceSpec.Ulimits y Sysctls).
@@ -141,8 +142,8 @@ var SysctlAllowed = map[string]bool{
 var sysctlAllowedPrefix = []string{"net.ipv4.tcp_"}
 
 var (
-	reSysctlKey = regexp.MustCompile(`^[a-z][a-z0-9_-]*(\.[a-z0-9_-]+){1,4}$`)
-	reSysctlVal = regexp.MustCompile(`^[0-9A-Za-z_.: \t-]{1,256}$`)
+	reSysctlKey = lazyre.New(`^[a-z][a-z0-9_-]*(\.[a-z0-9_-]+){1,4}$`)
+	reSysctlVal = lazyre.New(`^[0-9A-Za-z_.: \t-]{1,256}$`)
 )
 
 // CheckSysctl valida un sysctl del spec: clave en notación de puntos, de la

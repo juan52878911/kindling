@@ -8,11 +8,11 @@ import (
 	"io"
 	"os"
 	"path"
-	"regexp"
 	"strings"
 
 	"github.com/juan52878911/kindling/internal/digest"
 	"github.com/juan52878911/kindling/internal/ext4"
+	"github.com/juan52878911/kindling/pkg/lazyre"
 )
 
 // LA TRADUCCIÓN ARM (issue #93, prototypes/android/docs/traduccion-arm.md).
@@ -97,7 +97,7 @@ var propFiles = []string{"/system/build.prop", "/system_ext/etc/build.prop", "/s
 // Las propiedades de la traducción. Las que no están en ninguna build.prop se
 // añaden a la de vendor (se carga después de la de system y manda).
 var (
-	reAbilist   = regexp.MustCompile(`^ro\.(?:system\.|vendor\.|odm\.|product\.)?product\.cpu\.abilist(32|64)?$`)
+	reAbilist   = lazyre.New(`^ro\.(?:system\.|vendor\.|odm\.|product\.)?product\.cpu\.abilist(32|64)?$`)
 	armABIs     = map[string]bool{"arm64-v8a": true, "armeabi-v7a": true, "armeabi": true}
 	bridgeProps = []string{"ro.dalvik.vm.native.bridge", "ro.enable.native.bridge.exec",
 		"ro.vendor.enable.native.bridge.exec", "ro.vendor.enable.native.bridge.exec64",

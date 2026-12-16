@@ -84,7 +84,9 @@ const (
 	comprimirPorVuelta = 4
 )
 
-var tablaCRC32C = crc32.MakeTable(crc32.Castagnoli)
+// tablaCRC32C: crc32 la construye una sola vez y la guarda. En una variable de paquete la
+// pagaba cada orden de kling al arrancar (0,2 ms).
+func tablaCRC32C() *crc32.Table { return crc32.MakeTable(crc32.Castagnoli) }
 
 // comprimido es lo que el sello dice del volcado comprimido.
 type comprimido struct {
@@ -313,7 +315,7 @@ func comprimirVolcado(ctx context.Context, src *os.File, out io.Writer, tam int6
 	copy(cab[:8], magiaComprimida)
 	binary.LittleEndian.PutUint64(cab[8:], uint64(tam))
 	binary.LittleEndian.PutUint32(cab[16:], bloqueComprimido)
-	binary.LittleEndian.PutUint32(cab[24:], crc32.Checksum(cab[:24], tablaCRC32C))
+	binary.LittleEndian.PutUint32(cab[24:], crc32.Checksum(cab[:24], tablaCRC32C()))
 	if err := escribir(cab[:]); err != nil {
 		return comprimido{}, err
 	}
@@ -346,9 +348,9 @@ func comprimirVolcado(ctx context.Context, src *os.File, out io.Writer, tam int6
 				binary.LittleEndian.PutUint64(reg[0:], uint64(p))
 				binary.LittleEndian.PutUint32(reg[8:], uint32(n))
 				binary.LittleEndian.PutUint32(reg[12:], largo)
-				binary.LittleEndian.PutUint32(reg[16:], crc32.Checksum(b, tablaCRC32C))
-				binary.LittleEndian.PutUint32(reg[20:], crc32.Checksum(reg[:20], tablaCRC32C))
-				crcRegs = crc32.Update(crcRegs, tablaCRC32C, reg[:])
+				binary.LittleEndian.PutUint32(reg[16:], crc32.Checksum(b, tablaCRC32C()))
+				binary.LittleEndian.PutUint32(reg[20:], crc32.Checksum(reg[:20], tablaCRC32C()))
+				crcRegs = crc32.Update(crcRegs, tablaCRC32C(), reg[:])
 				if err := escribir(reg[:]); err != nil {
 					return comprimido{}, err
 				}
@@ -419,7 +421,7 @@ func indiceComprimido(f *os.File, c *comprimido, memBytes int64) ([]registroZ, e
 	if _, err := f.ReadAt(cab[:], 0); err != nil {
 		return nil, errComprimidoRoto("header: %v", err)
 	}
-	if string(cab[:8]) != magiaComprimida || binary.LittleEndian.Uint32(cab[24:]) != crc32.Checksum(cab[:24], tablaCRC32C) {
+	if string(cab[:8]) != magiaComprimida || binary.LittleEndian.Uint32(cab[24:]) != crc32.Checksum(cab[:24], tablaCRC32C()) {
 		return nil, errComprimidoRoto("bad header")
 	}
 	if tam := int64(binary.LittleEndian.Uint64(cab[8:])); tam != memBytes {
@@ -446,10 +448,10 @@ func indiceComprimido(f *os.File, c *comprimido, memBytes int64) ([]registroZ, e
 		if _, err := f.ReadAt(reg[:], pos); err != nil {
 			return nil, errComprimidoRoto("block %d: %v", i, err)
 		}
-		if binary.LittleEndian.Uint32(reg[20:]) != crc32.Checksum(reg[:20], tablaCRC32C) {
+		if binary.LittleEndian.Uint32(reg[20:]) != crc32.Checksum(reg[:20], tablaCRC32C()) {
 			return nil, errComprimidoRoto("block %d: bad header checksum", i)
 		}
-		crcRegs = crc32.Update(crcRegs, tablaCRC32C, reg[:])
+		crcRegs = crc32.Update(crcRegs, tablaCRC32C(), reg[:])
 		r := registroZ{
 			off:      int64(binary.LittleEndian.Uint64(reg[0:])),
 			ulen:     binary.LittleEndian.Uint32(reg[8:]),
@@ -598,7 +600,7 @@ func descomprimirBloques(ctx context.Context, f, out *os.File, regs []registroZ)
 					fallo(errComprimidoRoto("block %d: %v", i, err))
 					return
 				}
-				if crc32.Checksum(d, tablaCRC32C) != r.crcDatos {
+				if crc32.Checksum(d, tablaCRC32C()) != r.crcDatos {
 					fallo(errComprimidoRoto("block %d: checksum mismatch", i))
 					return
 				}

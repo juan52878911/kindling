@@ -4,12 +4,12 @@ import (
 	"encoding/base64"
 	"fmt"
 	"path"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/juan52878911/kindling/internal/imagen"
+	"github.com/juan52878911/kindling/pkg/lazyre"
 )
 
 // Spec es el spec del constructor android (el "spec" de POST /images).
@@ -99,14 +99,14 @@ type Slim struct {
 }
 
 var (
-	reName    = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
-	reDigest  = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	reHex64   = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	reRepo    = regexp.MustCompile(`^[a-z0-9][a-z0-9._/:-]{0,200}$`)
-	reEnv     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=[^\x00\r\n]*$`)
-	reConfKey = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
-	reSvc     = regexp.MustCompile(`^[A-Za-z0-9_.@-]{1,64}$`)
-	reArg     = regexp.MustCompile(`^[^\x00\r\n]{1,256}$`)
+	reName    = lazyre.New(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+	reDigest  = lazyre.New(`^sha256:[0-9a-f]{64}$`)
+	reHex64   = lazyre.New(`^[0-9a-f]{64}$`)
+	reRepo    = lazyre.New(`^[a-z0-9][a-z0-9._/:-]{0,200}$`)
+	reEnv     = lazyre.New(`^[A-Za-z_][A-Za-z0-9_]*=[^\x00\r\n]*$`)
+	reConfKey = lazyre.New(`^[A-Z][A-Z0-9_]{0,63}$`)
+	reSvc     = lazyre.New(`^[A-Za-z0-9_.@-]{1,64}$`)
+	reArg     = lazyre.New(`^[^\x00\r\n]{1,256}$`)
 )
 
 // DefaultConf es el android.conf de build-image.sh con sus valores por

@@ -124,7 +124,7 @@ func fixCRC(b []byte) []byte {
 	if len(b) < 4 {
 		return b
 	}
-	binary.LittleEndian.PutUint32(b[len(b)-4:], crc32.Checksum(b[:len(b)-4], crcTable))
+	binary.LittleEndian.PutUint32(b[len(b)-4:], crc32.Checksum(b[:len(b)-4], crcTable()))
 	return b
 }
 

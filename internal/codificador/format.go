@@ -35,7 +35,9 @@ const (
 
 var headMagic = [8]byte{0x89, 'J', 'E', 'C', '\r', '\n', 0x1a, '\n'}
 
-var crcTable = crc32.MakeTable(crc32.Castagnoli)
+// crcTable: crc32 la construye una sola vez y la guarda. En una variable de paquete la
+// pagaba cada orden de kling al arrancar (0,2 ms).
+func crcTable() *crc32.Table { return crc32.MakeTable(crc32.Castagnoli) }
 
 type fileHeader struct {
 	Labels []string `json:"labels"`
@@ -72,7 +74,7 @@ func (h *Head) Marshal() ([]byte, error) {
 	w(h.B2)
 	w(h.Temperature)
 	w(h.Thresholds)
-	w(crc32.Checksum(b.Bytes(), crcTable))
+	w(crc32.Checksum(b.Bytes(), crcTable()))
 	return b.Bytes(), nil
 }
 
@@ -125,7 +127,7 @@ func Unmarshal(data []byte) (*Head, error) {
 		return nil, errors.New("not an encoder head (bad magic)")
 	}
 	body, sum := data[:len(data)-4], binary.LittleEndian.Uint32(data[len(data)-4:])
-	if crc32.Checksum(body, crcTable) != sum {
+	if crc32.Checksum(body, crcTable()) != sum {
 		return nil, errors.New("head file is corrupt (checksum mismatch)")
 	}
 	rd := &reader{b: body[8:]}

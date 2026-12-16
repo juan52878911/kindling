@@ -11,12 +11,12 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/juan52878911/kindling/pkg/api"
+	"github.com/juan52878911/kindling/pkg/lazyre"
 )
 
 // SEMILLA de la ronda 9 (analisis/ronda9-carga/plan-r9.md, pendiente 1 de la
@@ -83,9 +83,9 @@ const (
 )
 
 var (
-	nombreSecreto = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
-	nombreEnv     = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,127}$`)
-	nombreDominio = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?)*$`)
+	nombreSecreto = lazyre.New(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+	nombreEnv     = lazyre.New(`^[A-Z_][A-Z0-9_]{0,127}$`)
+	nombreDominio = lazyre.New(`^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?)*$`)
 )
 
 // idleEfectivo es la política de ociosidad que tendrá el bloque m una vez

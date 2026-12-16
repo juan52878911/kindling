@@ -10,13 +10,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"time"
 
 	"github.com/juan52878911/kindling/internal/aigw"
 	"github.com/juan52878911/kindling/internal/dorado"
 	"github.com/juan52878911/kindling/pkg/api"
+	"github.com/juan52878911/kindling/pkg/lazyre"
 	"github.com/juan52878911/kindling/pkg/units"
 )
 
@@ -28,7 +28,7 @@ import (
 
 // deployNameRE es el nombre del modelo: el de aigw (minúsculas, dígitos, . _ -)
 // con sitio para el sufijo -v<n> dentro de los 64 caracteres de un snapshot.
-var deployNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,55}$`)
+var deployNameRE = lazyre.New(`^[a-z0-9][a-z0-9._-]{0,55}$`)
 
 // Sin chispa-classify: el gateway no lo admite en un bloque kind http (es la
 // réplica de kind chispa con backend microvm, que hace `kling ai chispa

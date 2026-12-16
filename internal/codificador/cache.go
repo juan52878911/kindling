@@ -106,7 +106,7 @@ func (c *Cache) Save(path string) error {
 		return err
 	}
 	defer os.Remove(tmp)
-	h := crc32.New(crcTable)
+	h := crc32.New(crcTable())
 	w := bufio.NewWriterSize(io.MultiWriter(f, h), 1<<20)
 	hdr, _ := json.Marshal(c.Header)
 	var b [8]byte
@@ -173,7 +173,7 @@ func UnmarshalCache(data []byte) (*Cache, error) {
 		return nil, errors.New("not an embedding cache (bad magic)")
 	}
 	body, sum := data[:len(data)-4], binary.LittleEndian.Uint32(data[len(data)-4:])
-	if crc32.Checksum(body, crcTable) != sum {
+	if crc32.Checksum(body, crcTable()) != sum {
 		return nil, errors.New("embedding cache is corrupt (checksum mismatch)")
 	}
 	rd := &reader{b: body[8:]}
