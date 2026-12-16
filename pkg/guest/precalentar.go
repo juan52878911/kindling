@@ -70,53 +70,70 @@ func precalentarServicio(ctx context.Context, spec api.ServiceSpec, env []string
 	return len(p.vistos), p.leido
 }
 
-// fichero lee f, y después lo que f necesita para ejecutarse: el intérprete de
-// un script, o el cargador y las bibliotecas de un ELF.
+// fichero lee f, y después lo que f necesita para ejecutarse.
 func (p *precalentador) fichero(ctx context.Context, f string) {
+	recorrerDependencias(ctx, f, p.vistos, func(_ string, h *os.File, tam int64) bool {
+		tramos := tramosELF(h, tam)
+		var total int64
+		for _, t := range tramos {
+			total += t.fin - t.ini
+		}
+		if total > p.quedan {
+			return false
+		}
+		for _, t := range tramos {
+			n, _ := io.Copy(io.Discard, lectorCtx{ctx, io.NewSectionReader(h, t.ini, t.fin-t.ini)})
+			p.leido += n
+			p.quedan -= n
+		}
+		return true
+	})
+}
+
+// recorrerDependencias llama a visita con f y con lo que f necesita para
+// ejecutarse: el intérprete de un script, o el cargador y las bibliotecas de
+// un ELF. Cada fichero una vez (vistos, por ruta real). Si visita devuelve
+// false, ese fichero no cuenta como visto ni se sigue por él.
+func recorrerDependencias(ctx context.Context, f string, vistos map[string]bool, visita func(real string, h *os.File, tam int64) bool) {
 	real, err := filepath.EvalSymlinks(f)
-	if err != nil || p.vistos[real] || len(p.vistos) >= maxFicherosPrecalentar || ctx.Err() != nil {
+	if err != nil || vistos[real] || len(vistos) >= maxFicherosPrecalentar || ctx.Err() != nil {
 		return
 	}
-	st, err := os.Stat(real)
-	// Los de tamaño 0 incluyen los de /proc, que pueden no acabar de leerse.
-	if err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
-		return
-	}
-	h, err := os.Open(real)
+	h, err := abrirRegular(real)
 	if err != nil {
 		return
 	}
 	defer h.Close()
-	tramos := tramosELF(h, st.Size())
-	var total int64
-	for _, t := range tramos {
-		total += t.fin - t.ini
-	}
-	if total > p.quedan {
+	st, err := h.Stat()
+	// Los de tamaño 0 incluyen los de /proc, que pueden no acabar de leerse.
+	if err != nil || st.Size() == 0 || !visita(real, h, st.Size()) {
 		return
 	}
-	p.vistos[real] = true
-	necesita := dependencias(h)
-	for _, t := range tramos {
-		n, _ := io.Copy(io.Discard, lectorCtx{ctx, io.NewSectionReader(h, t.ini, t.fin-t.ini)})
-		p.leido += n
-		p.quedan -= n
-	}
-	for _, d := range necesita {
+	vistos[real] = true
+	for _, d := range dependencias(h) {
 		if d == "" {
 			continue
 		}
 		if strings.Contains(d, "/") {
-			p.fichero(ctx, d)
+			recorrerDependencias(ctx, d, vistos, visita)
 			continue
 		}
 		for _, dir := range dirsBiblioteca {
 			if c := filepath.Join(dir, d); existeRegular(c) {
-				p.fichero(ctx, c)
+				recorrerDependencias(ctx, c, vistos, visita)
 				break
 			}
 		}
 	}
+}
+
+// abrirRegular abre f solo si es un fichero normal: abrir una tubería se
+// quedaría esperando a que alguien la abra por el otro lado.
+func abrirRegular(f string) (*os.File, error) {
+	if !existeRegular(f) {
+		return nil, os.ErrInvalid
+	}
+	return os.Open(f)
 }
 
 func existeRegular(f string) bool {

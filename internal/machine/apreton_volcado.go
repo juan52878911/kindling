@@ -58,9 +58,10 @@ var plazoSoltarCache = 2 * time.Second
 //
 // drop_caches solo suelta lo que no está mapeado: el código de los procesos
 // vivos sigue en memoria. Lo que un proceso NUEVO lea tras el thaw vuelve a
-// entrar desde el disco de la imagen (medido: el primer exec de node tras el
-// thaw, 76 → 152-180 ms; el segundo, igual que antes; la primera petición a
-// un servidor que ya corría, 16 → 19 ms).
+// entrar desde el disco de la imagen; el agente lo pide por adelantado
+// (pkg/guest/lectura_previa.go). Medido: el primer exec de node tras el thaw,
+// 109-118 → 152-160 ms; el de python, igual; el segundo, igual que antes; la
+// primera petición a un servidor que ya corría, 16 → 19 ms.
 //
 // No al guardar un dorado: ahí la caché la comparten todas las copias a
 // través del mem.file, y soltarla hace que cada copia la vuelva a leer en su

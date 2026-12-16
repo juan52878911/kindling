@@ -98,6 +98,7 @@ func runStreaming(ctx context.Context, env []string, req api.ExecRequest, timeou
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = dir
 	cmd.Env = append(append([]string(nil), baseEnv...), req.Env...)
+	previa.lanza(req.Cmd, cmd.Env, dir)
 	if cp != nil {
 		cmd.ExtraFiles = []*os.File{cp.pw}
 	}

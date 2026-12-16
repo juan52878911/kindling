@@ -39,6 +39,7 @@ func DropCachesHandler() http.HandlerFunc {
 		}
 		var res api.GuestDropCaches
 		res.CachedBeforeMiB = cachedMiB()
+		previa.apuntar()
 		syscall.Sync()
 		if err := escribirParametro(dropCachesPath, "1"); err != nil {
 			http.Error(w, "drop caches: "+err.Error(), http.StatusInternalServerError)

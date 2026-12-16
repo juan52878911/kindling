@@ -333,6 +333,7 @@ func iniciarProceso(env []string, w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	previa.lanza(req.Cmd, cmd.Env, dir)
 	p := &proceso{cmd: cmd, changed: make(chan struct{}), ringCap: ringCap}
 	cmd.Stdout, cmd.Stderr = procWriter{p, "stdout"}, procWriter{p, "stderr"}
 	// Sin WaitDelay no: un nieto que retenga la tubería no debe cerrar la

@@ -221,6 +221,7 @@ func handleExec(env []string, w http.ResponseWriter, r *http.Request) {
 
 	ctx, quitar := contextoExec(r.Context(), soltar)
 	defer quitar()
+	previa.lanza(req.Cmd, env, req.Dir)
 	cmd := exec.CommandContext(ctx, req.Cmd[0], req.Cmd[1:]...)
 	cmd.Dir = req.Dir
 	// El mismo entorno que reciben los servidores MCP, con NODE_PATH y
