@@ -585,18 +585,20 @@ func libreAlmacenDir(fs string) func(dir string) (int64, int64, error) {
 
 // espacioBtrfs lee los grupos de BTRFS_IOC_SPACE_INFO del Btrfs montado en dir.
 func espacioBtrfs(dir string) ([]grupoBtrfs, error) {
-	f, err := os.Open(dir)
+	// Sin os.Open, que lo apuntaría en el epoll: esto corre varias veces por
+	// segundo.
+	fd, err := syscall.Open(dir, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, err
+		return nil, &os.PathError{Op: "open", Path: dir, Err: err}
 	}
-	defer f.Close()
+	defer syscall.Close(fd)
 	// struct btrfs_ioctl_space_args: space_slots, total_spaces y luego las
 	// entradas (flags, total_bytes, used_bytes). Hay como mucho una por tipo y
 	// perfil más la reserva global: 16 sobran.
 	const huecos = 16
 	var buf [2 + 3*huecos]uint64
 	buf[0] = huecos
-	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), ioctlBtrfsSpaceInfo, uintptr(unsafe.Pointer(&buf[0]))); e != 0 {
+	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), ioctlBtrfsSpaceInfo, uintptr(unsafe.Pointer(&buf[0]))); e != 0 {
 		return nil, e
 	}
 	n := min(int(buf[1]), huecos)

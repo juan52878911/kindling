@@ -230,7 +230,7 @@ type Manager struct {
 	// discosEnVuelo: ruta → *vueloDigest del digest que alguien está
 	// calculando ahora; los demás lo esperan en vez de hashear lo mismo (P5).
 	discosEnVuelo sync.Map
-	// vigiaOverlays despierta a vigilarOverlays cuando duerme sin máquinas
+	// vigiaOverlays despierta al vigilante del disco cuando duerme sin máquinas
 	// en marcha: persist avisa en cada cambio. Ver canalVigiaOverlays.
 	vigiaOverlays     chan struct{}
 	vigiaOverlaysOnce sync.Once
@@ -1105,7 +1105,7 @@ func (m *Manager) persist() uint64 {
 	case m.wake <- struct{}{}:
 	default:
 	}
-	// Y al vigilante de overlays, que duerme mientras no hay nada en marcha.
+	// Y al vigilante del disco, que duerme mientras no hay nada en marcha.
 	select {
 	case m.canalVigiaOverlays() <- struct{}{}:
 	default:
