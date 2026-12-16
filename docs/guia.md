@@ -1339,6 +1339,13 @@ informe de páginas libres (Firecracker 1.14+, kernel con `CONFIG_PAGE_REPORTING
 el invitado libera vuelve al host solo, sin apretar; `KLING_FREE_PAGE_REPORTING=0` lo
 apaga.
 
+Tras dos minutos sin uso, el daemon le pide al invitado que suelte su caché de página y el
+informe devuelve esas páginas al host (Postgres, 256 MiB: de 83 a 37 MiB de memoria propia).
+Si la swap del host es zram, el resto va también allí. `kling config set daemon.idle_reclaim
+on` usa cualquier swap y `off` apaga las dos cosas; `KLING_IDLE_RECLAIM_AFTER` cambia los dos
+minutos. Las imágenes de un kling anterior necesitan antes `kling image refresh`. Una máquina
+con poco tráfico en un puerto publicado también cuenta como ociosa.
+
 ```sh
 kling run -image toolchain -mem 512 -mem-max 2048 -name trabajo
 kling machine resize trabajo -mem 1536   # sube o baja, sin reiniciar

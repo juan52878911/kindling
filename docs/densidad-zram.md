@@ -1,8 +1,8 @@
 # Densidad con swap comprimido en RAM (zram) — opción operativa del host
 
-**Esto es opt-in y vive fuera de kindling.** No cambia ni una línea de Go: es
-configuración del HOST donde corren las microVMs. Kindling arranca y funciona
-exactamente igual con esto activado o sin él. Entrega:
+**Esto es opt-in y vive fuera de kindling.** Es configuración del HOST donde corren las microVMs. Kindling arranca y funciona
+igual con esto activado o sin él; lo único que cambia es qué hace con las
+máquinas ociosas (abajo). Entrega:
 
 - `packaging/zram-kindling.conf` — parámetros, comentados.
 - `packaging/zram-kindling.sh` — script que monta/desmonta el zram (sysfs puro).
@@ -28,6 +28,16 @@ Encaja con lo que ya sabemos del laboratorio: bajar el `mem_mib` configurado es
 la palanca de densidad (ver MEMORY: "densidad: mem_mib es el límite"), y con el
 `mem_mib` apretado el kernel del host tiene más presión de memoria — justo el
 escenario donde un swap comprimido rinde en vez de estorbar.
+
+**Las máquinas ociosas la usan sin esperar a que falte RAM.** Con
+`daemon.idle_reclaim` en `auto` (el valor por defecto), kindling hace dos cosas
+con una máquina que lleva dos minutos quieta: le pide al invitado que suelte su
+caché de página y, si toda la swap del host es zram, manda allí el resto. Con
+swap en disco, `auto` no la usa, porque la memoria del invitado puede llevar
+secretos; `on` la usa igual y `off` apaga los dos pasos. `KLING_IDLE_RECLAIM`
+manda sobre el fichero y `KLING_IDLE_RECLAIM_AFTER` cambia los dos minutos. Se
+sigue con `kling_idle_reclaims_total` y `kling_idle_reclaimed_mib_total`. Cifras
+en [optimizacion-extrema.md](optimizacion-extrema.md#cuarta-tanda-ram-de-las-máquinas-en-marcha-2026-12-14-a-2026-12-16).
 
 ## Cuándo ayuda y cuándo no
 
@@ -157,7 +167,7 @@ Ojo con dos trampas ya documentadas en hallazgos.md:
 
 ## Resumen honesto
 
-Optimización **operativa, opcional y del host**. No cambia kindling. Puede subir
+Optimización **operativa, opcional y del host**. Puede subir
 la densidad de microVMs co-residentes cuando muchas copias de un snapshot
 divergen en páginas anónimas comprimibles (heaps de node). Recomendación: zram
 sobre zswap, por techo predecible y cero disco en el camino crítico. Su coste es

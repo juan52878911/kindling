@@ -1266,6 +1266,13 @@ deflates it, so the boot-time page cache goes back to the host. Measured in the 
 reporting (Firecracker 1.14+, guest kernel with `CONFIG_PAGE_REPORTING`): what the guest
 frees goes back to the host without a squeeze; `KLING_FREE_PAGE_REPORTING=0` turns it off.
 
+After two minutes idle, the daemon asks the guest to drop its page cache, and reporting
+returns those pages to the host (Postgres, 256 MiB: 83 to 37 MiB of its own memory). If the
+host's swap is zram, the rest goes there too. `kling config set daemon.idle_reclaim on` uses
+any swap, `off` disables both; `KLING_IDLE_RECLAIM_AFTER` changes the two minutes. Images
+from an older kling need `kling image refresh` first. A machine with little traffic on a
+published port counts as idle too.
+
 ```sh
 kling run -image toolchain -mem 512 -mem-max 2048 -name job
 kling machine resize job -mem 1536   # up or down, without restarting

@@ -83,6 +83,12 @@ Binaries for every release are on the [Releases](https://github.com/juan52878911
   - Overlays, volumes and shares are formatted with their inode tables already zeroed, so the guest no longer writes them after mounting: a new machine's overlay 8.4 → 0.4 MiB, a mounted 1 GiB volume 48.6 → 0.7 MiB (#355).
   - Freeze asks the guest agent to drop its page cache before the balloon squeeze: a frozen node machine's memory file 94 → 41 MiB. The first new process after thaw reads its files from disk again; `KLING_SQUEEZE_BEFORE_DUMP=0` turns it off (#356).
   - `KLING_COMPRESS_FROZEN_AFTER=<duration>` (off by default) compresses the memory dump of a machine frozen for longer than that, with a checksum per block: 2.1-2.3× less disk, 30-55 ms more on its next thaw. Goldens and their copies are left alone (#357).
+- Running machines take less host RAM on Linux, with the same thaw and exec times (docs/optimizacion-extrema.md). Memory of its own for a 256 MiB machine, 10 minutes idle: node 73 → 15 MiB, postgres 116 → 37, python 39 → 19.
+  - Guests report free memory in small blocks (8 KiB up to 256 MiB of RAM, larger above) instead of 4 MiB, so most of what a guest frees goes back to the host. `KLING_FREE_PAGE_REPORTING=0` still turns reporting off.
+  - `daemon.idle_reclaim` (`auto` by default, `on`, `off`; `KLING_IDLE_RECLAIM`, `KLING_IDLE_RECLAIM_AFTER`): a machine idle for 2 minutes drops its guest page cache. If the host swap is zram, the rest of its memory goes there; `on` uses any swap. On macOS only `on` does anything, and only with kling-hv. New metrics: `kling_idle_cache_drops_total`, `kling_idle_cache_dropped_mib_total`, `kling_idle_reclaims_total`, `kling_idle_reclaimed_mib_total`.
+  - Image snapshots (`run -image`) include the service's executables and libraries, so machines share them: a new node machine 63 → 14 MiB. The node image's snapshot grows from 31 to 163 MiB on disk.
+  - Freeze and save wait up to 300 ms for the balloon to deflate, so each copy dirties about 1 MiB less.
+  - Run `kling image refresh` so existing images get the guest agent this needs, and save templates again.
 - Round 9 behaviour changes:
   - `-wait` on model builds and deploys defaults to a deadline that grows with the model's size instead of a fixed one.
   - The credential store moves to version 4 once a credential uses `upstream`; an older kling refuses it instead of misreading it.

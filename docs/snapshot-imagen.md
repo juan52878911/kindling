@@ -53,6 +53,10 @@ nadie:
   escucha y **no lanza el servicio de la imagen** ni lee MMDS: espera. Lo dice
   en su `/healthz` (`late-start`) y el daemon comprueba además que no hay
   ningún otro proceso vivo (`GET /procs`) antes de volcarla.
+- Con los ejecutables y bibliotecas del servicio ya leídos: el agente los lee
+  antes de decir que está lista, para que las copias los compartan en vez de
+  leer cada una la suya. Topes: 8 s, 192 MiB y 64 ficheros. El snapshot ocupa
+  lo que midan (node: 31 a 163 MiB).
 
 Cada copia, al restaurarse, hace lo mismo que una copia de un dorado (disco
 CoW propio, red propia, `POST /resync`: reloj, CSPRNG del kernel y

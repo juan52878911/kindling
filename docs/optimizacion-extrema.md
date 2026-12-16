@@ -1,4 +1,4 @@
-# Optimización extrema (2026-12-13 y 2026-12-14)
+# Optimización extrema (2026-12-13 a 2026-12-16)
 
 Meta de la primera tanda: hacer el doble de rápido y con la mitad de espacio los caminos calientes de kindling, en Linux (Firecracker x86) y en Mac (kling-hv). Cada idea va en su rama y se mide antes y después en las mismas condiciones. Si gana y pasa `go test -race ./...`, gofmt y vet, sale como PR con sus cifras.
 
@@ -166,7 +166,7 @@ Ninguna de las dos toca el jailer, verity, el aislamiento, el egress ni los alea
 2. **Snapshots de imagen.** El espejo en `cow/bases` duplica el volcado: se estima de 84 a 42 MiB por snapshot de imagen. Sin medir.
 3. **DAX** en un host con 40 bits de dirección física o más.
 4. **`mem.file` comprimido.** Medido en la tercera tanda: entra como opción en #357.
-5. **RAM en marcha.** Free page reporting o un globo que se infle en reposo. Sin medir.
+5. **RAM en marcha.** Hecho en la cuarta tanda.
 
 ## Tercera tanda: volcados comprimidos (2026-12-14)
 
@@ -225,6 +225,116 @@ Garantías (detalle en la PR):
 - **Comprimir en el freeze.** Pagaría el freeze y también el thaw de las máquinas que se despiertan pronto. Por eso se hace en segundo plano y pasado el umbral.
 - **Lo que se pierde.** Una máquina con `mem.file` todavía en caché despierta en 22-25 ms; comprimida, nunca baja de 56-100 ms. Por eso viene apagado.
 
+## Cuarta tanda: RAM de las máquinas en marcha (2026-12-14 a 2026-12-16)
+
+Meta: diez veces menos RAM real del host por máquina viva, y como mínimo la mitad. La mitad de memoria propia se cumple en reposo con python, node y postgres, y en las copias de node que trabajan. No se cumple con alpine, que ya era pequeña, ni en las copias de un dorado recién restauradas, que ya comparten casi todo. Las diez veces solo salen en máquinas ociosas mandando el resto a la swap, que es opcional.
+
+### Qué se cuenta
+
+Todo en kling-pve, con el daemon privado, máquinas de 256 MiB y cuatro imágenes: `alpine:3.20`, `python:3.12-alpine`, `node:22-alpine` y `postgres:16-alpine`. «Carga» es una tarea corta dentro del invitado: un `ls`, un python que importa cuatro módulos, un node que carga `http` y `crypto`, y una consulta de `psql`.
+
+La cifra que manda es la **memoria propia**: páginas anónimas del invitado según `smaps`. Es lo que el host no puede recuperar sin swap. El PSS añade las páginas limpias del volcado, que el kernel suelta cuando le hacen falta y que ya están contadas como disponibles en `MemAvailable`. Van las dos.
+
+Aparte del invitado, cada máquina cuesta 3,2 MiB de PSS en Firecracker (0,7 propios; el resto es su binario) y entre 0,8 y 1,9 MiB de kernel del host en su cgroup. No hay proceso auxiliar por máquina. El daemon lleva 24 MiB de PSS sin máquinas y con 12 copias, con picos de 46 mientras guarda un dorado.
+
+### Línea base y resultado
+
+Una máquina, en MiB de memoria propia (PSS entre paréntesis). La base es `main` (bbb65bcd), con todo lo de las tandas anteriores:
+
+| | alpine | python | node | postgres |
+|---|---|---|---|---|
+| recién creada, `main` | 4,2 (22,9) | 15,6 (33,1) | 62,9 (80,5) | 115,5 (132,4) |
+| recién creada, ahora | 2,8 (21,5) | 3,9 (27,5) | 14,0 (62,2) | 83,4 (122,6) |
+| tras la carga, `main` | 4,8 (23,3) | 39,1 (56,3) | 65,9 (83,5) | 115,5 (132,5) |
+| tras la carga, ahora | 3,4 (22,1) | 23,6 (46,9) | 13,8 (63,6) | 82,9 (122,0) |
+| 10 min en reposo, `main` | 5,1 | 39,1 | 73,5 | 116,2 |
+| 10 min en reposo, ahora | 3,3 (22,3) | 18,7 (42,3) | 14,8 (63,3) | 37,4 (68,1) |
+| despertada, `main` | 9,9 (24,4) | 9,9 (25,0) | 10,0 (25,7) | 14,8 (37,3) |
+| despertada, ahora | 8,6 (25,2) | 8,6 (24,3) | 8,6 (24,9) | 14,1 (35,9) |
+
+Copias de un mismo dorado (`run -from`), MiB por copia. Aquí la memoria propia incluye la del VMM, porque se lee del cgroup:
+
+| | alpine | python | node | postgres |
+|---|---|---|---|---|
+| PSS con 1 / 5 / 20 copias, `main` | 23,6 / 10,8 / 8,5 | 25,6 / 21,1 / 11,7 | 24,2 / 11,4 / 8,9 | 32,3 / 17,2 / 14,4 |
+| PSS con 1 / 5 / 20 copias, ahora | 22,5 / 9,5 / 7,1 | 23,2 / 18,6 / 10,3 | 23,6 / 10,3 / 7,8 | 32,9 / 16,6 / 13,5 |
+| propia con 20 copias, `main` → ahora | 4,2 → 2,9 | 4,8 → 3,4 | 4,5 → 3,0 | 9,0 → 8,1 |
+| PSS con 20 copias cargadas, `main` → ahora | 9,2 → 7,8 | 23,4 → 15,4 | 22,0 → 12,6 | 20,4 → 17,2 |
+| propia con 20 copias cargadas, `main` → ahora | 4,8 → 3,5 | 18,2 → 10,3 | 14,4 → 5,7 | 13,4 → 10,2 |
+
+Los tiempos no empeoran (p50 en ms, `main` → ahora):
+
+| | alpine | python | node | postgres |
+|---|---|---|---|---|
+| thaw | 22,6 → 22,6 | 23,4 → 24,2 | 23,9 → 25,2 | 25,5 → 25,1 |
+| primer exec tras el thaw | 15,4 → 10,9 | 16,8 → 14,8 | 18,1 → 13,3 | 18,5 → 13,0 |
+| exec p50 | 6,3 → 6,4 | 6,0 → 7,4 | 6,3 → 6,4 | 6,6 → 5,9 |
+| exec p95 | 7,6 → 7,6 | 7,6 → 9,5 | 7,7 → 7,6 | 8,4 → 7,5 |
+| `run -from` | 39,9 → 31,7 | 38,2 → 37,4 | 35,7 → 31,2 | 36,8 → 33,0 |
+| primera carga de una `run -image` | 8,0 → 9,1 | 713 → 701-715 | 175 → 121-124 | 21,7 → 21,9 |
+
+La diferencia del exec de python está dentro de lo que cambia de una pasada a otra: en la medida anterior, con los mismos cambios, el p50 iba de 6,2 a 6,7 y el p95 de 7,4 a 8,3 entre las cuatro imágenes.
+
+### Lo que entró
+
+Va en una sola PR, un commit por idea.
+
+**Informe de páginas libres en bloques de 8 KiB.** El globo ya pedía el informe, pero el kernel del invitado solo avisa de bloques libres de 4 MiB, y en un invitado pequeño casi no hay. El host pasa ahora el tamaño por la línea del kernel (`kling.freeorder`) y el agente lo escribe en `page_reporting_order` al arrancar; el parámetro de arranque propio del kernel no sirve, porque el driver lo pisa al registrarse. Cada hueco le cuesta al VMM un mapa de memoria y Linux da 65.530 por proceso, así que el bloque crece con la memoria de la máquina (8 KiB hasta 256 MiB, 32 KiB con 2 GiB) y ni el peor caso pasa de la mitad. Tras soltar la caché, memoria propia que queda según el bloque:
+
+| | 4 KiB | 8 KiB | 16 KiB | 64 KiB |
+|---|---|---|---|---|
+| postgres | 35,9 | 38,5 | 42,4 | 48,5 |
+| python | 5,7 | 6,5 | 7,5 | 12,6 |
+| node | 6,7 | 7,2 | 8,1 | 11,6 |
+| mapas del VMM (postgres) | 2.896 | 1.532 | 791 | 311 |
+
+**Soltar la caché de una máquina ociosa.** Con dos minutos sin uso (ni peticiones por el daemon ni CPU del VMM), se pide al agente que suelte su caché de página y el informe devuelve esas páginas. No usa swap. No toca las máquinas que conservan más memoria de su dorado que propia: en ellas la caché está compartida, y soltarla hacía que cada copia la leyera otra vez en memoria suya (node, 65 MiB frente a 13-18). Postgres es a quien más le sirve: 83 → 37 MiB.
+
+**Lo demás, a la swap del host.** En la vuelta siguiente se pide al kernel (`memory.reclaim` en el cgroup de la máquina) que saque de RAM lo que quede. Con `daemon.idle_reclaim` en `auto`, que es el valor por defecto, esto solo pasa si la swap es zram. Con `on` usa la swap que haya. Medido con `on` y swap en disco, 75 s en reposo:
+
+| | propia, antes → en reposo | en swap | primer exec al volver | primera carga al volver (normal) |
+|---|---|---|---|---|
+| node | 12,4 → 0,8 | 12,2 | 35 ms | 160 ms (51) |
+| python | 21,5 → 0,9 | 17,7 | 35 ms | 288 ms (103) |
+| postgres | 83,8 → 11,6 | 29,6 | 40 ms | 94 ms (15) |
+| 20 copias de node cargadas, por copia | 5,6 → 1,2 | — | 39 ms | 155 ms (47) |
+
+Con esas copias el PSS del invitado baja de 13,7 a 3,1 MiB. Frente a la memoria propia de `main` en reposo son 92 veces menos en node, 43 en python y 10 en postgres, aunque no es RAM que desaparezca: está en el disco, y al volver se paga.
+
+**Leer los ejecutables antes de guardar el snapshot de imagen.** El agente lee los ejecutables y bibliotecas del servicio antes de que se guarde el snapshot con el que arranca `run -image`. Así cada máquina los tiene en el fichero que comparten todas, en vez de leer su copia. Es lo que baja node de 63 a 14 MiB, y su primera carga de 175 a 122 ms. Tiene topes de 8 s, 192 MiB y 64 ficheros, y deja libre un tercio de la memoria. Cuesta disco, una vez por imagen: el snapshot de node pasa de 31 a 163 MiB, y el de las otras tres, a 32, 38 y 61.
+
+**Esperar a que el globo se desinfle antes de pausar.** El volcado se tomaba a medio desinflar, y cada copia y cada thaw repetían el final de ese trabajo. Con hasta 300 ms de espera antes de pausar, una copia de alpine ensucia 2.168 KiB al nacer en vez de 3.092, y una de node 2.384 en vez de 3.564. También baja el primer exec.
+
+### Garantías
+
+- **`memory.reclaim` puede no acabar nunca.** El kernel solo se rinde tras varias pasadas sin sacar nada, y un invitado vivo trae de vuelta lo mismo que sale. Con node estuvo más de dos minutos dentro de esa escritura, con el cerrojo de la máquina cogido y un `kling rm` esperando. Cada escritura pide 16 MiB y a los 250 ms se corta con una señal; entre una y otra se suelta el cerrojo y se mira si alguien pide la máquina.
+- **Fallos.** Postgres con 50.000 filas, ocioso y fuera de RAM: se comparó el md5 de la tabla tras volver, tras freeze y thaw, en una copia de un dorado guardado en ese estado y tras reiniciar el daemon. Igual en todos.
+- **Agente que no contesta o es viejo.** Soltar la caché tiene plazo y la máquina sigue como estaba.
+- **Swap.** No se usa con la del host a medias o sin cgroup por máquina. En `auto` nunca llega a un disco memoria del invitado que no llegara antes.
+- **Entre máquinas** no se comparte nada nuevo. Solo las páginas del dorado o del snapshot de imagen, que ya se compartían.
+
+### Lo que no se cuenta como ganancia
+
+- **Las copias recién restauradas** bajan entre un 6 % y un 16 % de PSS. Lo que ensucian son unos 2,2 MiB repartidos en cientos de páginas del kernel y del agente, sin un culpable grande.
+- **El PSS baja menos que la memoria propia.** Node recién creada pasa de 80 a 62 MiB: sus ejecutables siguen en RAM, pero ahora son páginas limpias del snapshot, que una segunda máquina de la misma imagen no vuelve a pagar.
+- **Postgres** tiene un suelo de unos 37 MiB sin swap: 14 de memoria compartida, 9 de sus procesos, 8 de slabs del kernel y lo que se pierde por fragmentación.
+- **Congelar ya era una salida.** Un freeze y un thaw dejan cualquiera de estas máquinas en 9-14 MiB propios, y mientras está congelada no ocupa RAM.
+
+### Lo que no funcionó o no se hizo
+
+- **Compactar la memoria del invitado** antes del informe. Junta huecos más grandes, pero mueve páginas limpias compartidas con el dorado y las vuelve propias: postgres 57 MiB en vez de 38, node 22 en vez de 7.
+- **Un handler propio de userfaultfd.** `UFFDIO_COPY` deja páginas anónimas en cada máquina, así que se pierde lo que hoy comparten las copias. `UFFDIO_CONTINUE` las compartiría desde un `memfd`, que es memoria que el host no puede soltar, y mete un proceso del que depende cada fallo de página. En el contenedor del laboratorio, `/dev/userfaultfd` además está denegado.
+- **`MADV_PAGEOUT`, `MADV_COLD` o DAMON.** Hacen lo mismo que `memory.reclaim` pero por proceso o para todo el host, y piden más permisos.
+- **Evitar la doble caché del rootfs.** virtio-pmem no funciona en esta CPU (segunda tanda). vhost-user-blk no la evita: el invitado guarda su copia igual. Leer los ejecutables antes de guardar el snapshot la quita para lo que más pesa.
+- **KSM.** Compartir por contenido entre inquilinos permite averiguar qué hay en la memoria de otro midiendo tiempos. No se ha añadido, ni como opción.
+- **El daemon.** Sus 24 MiB son fijos, no por máquina. Con 20 copias son poco más de 1 MiB por cada una.
+
+### Lo siguiente (RAM)
+
+1. **El Mac.** No se midió el resultado: las máquinas de macOS se quedaron fuera por falta de memoria en el equipo. La base de hv, en `phys_footprint`: alpine 15 MiB, python 34, node 121, postgres 213, y copias de 14-15. Con vz, entre 77 y 192 recién creadas y unos 350 al despertar. Soltar la caché en reposo solo se activa allí con `idle_reclaim=on` y en hv, y los bloques pequeños no se usan. Antes de ponerlo en `auto` hay que medir la cuota de informes de kling-hv. La lectura previa de ejecutables sí actúa allí, porque la hace el agente; su coste en disco y su efecto en esa plataforma están sin medir.
+2. **zram en pve.** Con `packaging/zram-kindling.service` en el host, `auto` daría también el segundo paso. Es un cambio en un host que comparten el gateway y sus máquinas.
+3. **Un cgroup para el servicio dentro del invitado**, para soltar solo la caché leída después de restaurar y dejar la compartida. Quitaría la excepción de las copias. El riesgo está en las imágenes que ya montan sus propios cgroups, como Docker.
+
 ## Trampas encontradas
 
 - En kling-pve, `/usr/local/lib/kindling/kling-unpack` es un stub de 19 bytes (`exec cat`). Rompe `kling image import` también al daemon de systemd («layer unpacks to …, config says diff_id …»). No se tocó porque es compartido. El daemon privado corre con `KLING_UNPACK=0`.
@@ -236,3 +346,5 @@ Garantías (detalle en la PR):
 - Los tests de `internal/machine` en Linux `TestVMMNoEscribeUnVolumenRO`, `TestRunFromConPersisteAntesDelVMM` y `TestVMMVivoDeNoEscaneaProcConElSocketRancio` fallan en el CT de kling-pve también en `main`: dependen del entorno.
 - En ext4, renombrar un fichero recién escrito encima de otro lo vuelca en el siguiente commit del diario (`auto_da_alloc`). Un fsync de directorio poco después lo paga entero.
 - virtio-pmem pide que el fichero mida un múltiplo de 2 MiB. Un `firecracker --no-api` a pelo necesita `"drives": []` en su configuración aunque no tenga discos.
+- El parámetro de arranque `page_reporting.page_reporting_order` no hace nada: el driver del globo lo pisa al registrarse. Hay que escribirlo en `/sys/module` después.
+- Las páginas limpias del volcado dejan de serlo con muy poco. Una compactación, un `drop_caches` a destiempo o pausar a medio desinflar suben la memoria propia de todas las copias.
