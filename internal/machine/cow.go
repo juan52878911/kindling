@@ -1278,7 +1278,9 @@ func (a *almacenCoW) barrer(viva func(id string) bool, overlayDorado, memoriaDor
 		}
 		vigente := claveBase(fi) + ".ext4"
 		vigenteMem := ""
-		if fm, err := os.Stat(memoriaDorado(e.Name())); err == nil {
+		if unico := a.espejoUnico(e.Name(), memoriaDorado(e.Name())); unico != "" {
+			vigenteMem = filepath.Base(unico)
+		} else if fm, err := os.Stat(memoriaDorado(e.Name())); err == nil {
 			vigenteMem = claveBase(fm) + sufijoBaseMemoria
 		}
 		hijos, _ := os.ReadDir(dir)

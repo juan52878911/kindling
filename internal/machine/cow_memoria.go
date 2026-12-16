@@ -72,6 +72,9 @@ func (a *almacenCoW) baseMemoria(ctx context.Context, snap, src string, t *tiemp
 	if err := nombreSeguro(snap); err != nil {
 		return "", err
 	}
+	if unico := a.espejoUnico(snap, src); unico != "" {
+		return unico, nil
+	}
 	fi, err := os.Stat(src)
 	if err != nil {
 		return "", err
@@ -103,6 +106,9 @@ func (a *almacenCoW) baseMemoria(ctx context.Context, snap, src string, t *tiemp
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
+	}
+	if strings.HasPrefix(snap, prefijoImagen) {
+		comprimirEspejos(dir)
 	}
 	tmp := filepath.Join(dir, ".tmp-"+filepath.Base(ruta))
 	_ = os.Remove(tmp)
@@ -136,6 +142,34 @@ func (a *almacenCoW) baseMemoria(ctx context.Context, snap, src string, t *tiemp
 		}
 	}
 	return ruta, nil
+}
+
+// espejoUnico es la ruta en el almacén de la memoria src del snapshot snap si
+// esa es su única copia (cow_unica.go); "" si src es un fichero de verdad.
+func (a *almacenCoW) espejoUnico(snap, src string) string {
+	dst, err := os.Readlink(src)
+	if err != nil || filepath.Dir(dst) != a.dirBases(snap) || !strings.HasSuffix(dst, sufijoBaseMemoria) {
+		return ""
+	}
+	return dst
+}
+
+// memoriaUnica es espejoUnico del snapshot snap.
+func (m *Manager) memoriaUnica(snap string) string {
+	if m.alm == nil {
+		return ""
+	}
+	return m.alm.espejoUnico(snap, filepath.Join(m.snapDir(snap), "mem.file"))
+}
+
+// discoSnapshot es lo que ocupa en disco el snapshot snap, con su memoria si
+// está solo en el almacén (sin descontar lo que Btrfs comprime).
+func (m *Manager) discoSnapshot(snap string) int64 {
+	n := diskUsage(m.snapDir(snap))
+	if espejo := m.memoriaUnica(snap); espejo != "" {
+		n += allocatedBytes(espejo)
+	}
+	return n
 }
 
 // espejoEnCurso dice si nombre, dentro de dir (bases/<snap>), es el temporal

@@ -168,6 +168,9 @@ type Manager struct {
 	// XFS propio, si la plataforma lo tiene (nil en macOS). Ver cow.go.
 	cow estadoCoW
 	alm *almacenCoW
+	// sinUnica: aquí no se puede montar un fichero en un VMM ya lanzado, así
+	// que los snapshots por imagen conservan su original (cow_unica.go).
+	sinUnica atomic.Bool
 
 	bus  *events.Bus
 	mu   sync.RWMutex

@@ -924,7 +924,7 @@ func (m *Manager) loadSnapshotCached(name string) (*api.Snapshot, int64, error) 
 	if err != nil {
 		return nil, 0, err
 	}
-	disco := diskUsage(dir)
+	disco := m.discoSnapshot(name)
 
 	m.mu.Lock()
 	if m.snapCache == nil {
@@ -2019,6 +2019,9 @@ func (m *Manager) runFromUna(ctx context.Context, req api.RunRequest, ai *arranq
 			if err := m.prepareJail(id, toLink...); err != nil {
 				return err
 			}
+			if err := m.prepararUnica(id, req.From); err != nil {
+				return err
+			}
 			return m.linkComo(id, filepath.Join(snapDir, "overlay.ext4"), overlay)
 		})
 		if err != nil {
@@ -2026,6 +2029,9 @@ func (m *Manager) runFromUna(ctx context.Context, req api.RunRequest, ai *arranq
 		}
 		c = fc.New(sock)
 		if err := m.waitSocket(ctx, c, id, pid); err != nil {
+			return abortar(err)
+		}
+		if err := m.montarUnica(id, pid, req.From); err != nil {
 			return abortar(err)
 		}
 	} else {
@@ -2294,6 +2300,7 @@ func (m *Manager) runFromUna(ctx context.Context, req api.RunRequest, ai *arranq
 	}
 	// El desglose queda en la máquina y en /metrics en TODAS las creaciones,
 	// no solo en las de un snapshot por imagen.
+	m.precargarUnica(req.From)
 	creacion := fases.cerrar()
 	tel.creacion(creacion)
 	m.mu.Lock()

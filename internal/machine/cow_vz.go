@@ -6,6 +6,7 @@ package machine
 // cuando la raíz es APFS (`cp -c`), así que no hay almacén ni jail.
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -45,3 +46,10 @@ func (m *Manager) borrarJail(id string) error {
 }
 
 func (m *Manager) barrerBindsJail() {}
+
+// La memoria de un snapshot por imagen solo está dos veces con el almacén.
+func comprimirEspejos(string)                                        {}
+func (m *Manager) avisarUnica(context.Context, string)               {}
+func (m *Manager) prepararUnica(id, snap string) error               { return nil }
+func (m *Manager) montarUnica(id string, pid int, snap string) error { return nil }
+func (m *Manager) precargarUnica(string)                             {}

@@ -364,8 +364,12 @@ func (m *Manager) snapshotImagenListo(c claveImagen) bool {
 	if json.Unmarshal(b, &grabada) != nil || grabada != c {
 		return false
 	}
-	_, err = os.Stat(filepath.Join(m.snapDir(c.nombre()), "meta.json"))
-	return err == nil
+	for _, f := range []string{"meta.json", "mem.file"} {
+		if _, err := os.Stat(filepath.Join(m.snapDir(c.nombre()), f)); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // arranqueImagen es lo que runFrom necesita para restaurar de un snapshot por
@@ -572,6 +576,11 @@ func (m *Manager) prepararImagen(ctx context.Context, req api.RunRequest, c clav
 		}
 	}
 	m.podarSnapshotsImagen(tope - estimado)
+	if _, err := os.Lstat(m.snapDir(nombre)); err == nil && !m.snapshotImagenListo(c) {
+		if err := m.removeSnapshot(nombre, false); err != nil {
+			return fmt.Errorf("removing the unusable one: %w", err)
+		}
+	}
 
 	prep := prefijoPrepImagen + newID()[:8]
 	m.img.mu.Lock()
@@ -621,6 +630,7 @@ func (m *Manager) prepararImagen(ctx context.Context, req api.RunRequest, c clav
 	if _, err := m.commit(ctx, id, nombre, false, comprobarPrepImagen, false, false, agenteSinSondear); err != nil {
 		return fmt.Errorf("saving it: %w", err)
 	}
+	m.avisarUnica(ctx, nombre)
 	m.podarSnapshotsImagen(tope)
 	return nil
 }
@@ -759,7 +769,7 @@ func (m *Manager) listarSnapshotsImagen() []snapshotImagenEnDisco {
 		if err != nil {
 			continue
 		}
-		s := snapshotImagenEnDisco{nombre: e.Name(), uso: fi.ModTime(), bytes: diskUsage(dir)}
+		s := snapshotImagenEnDisco{nombre: e.Name(), uso: fi.ModTime(), bytes: m.discoSnapshot(e.Name())}
 		if b, err := os.ReadFile(ruta); err == nil {
 			_ = json.Unmarshal(b, &s.clave)
 		}
@@ -779,6 +789,9 @@ func (m *Manager) motivoObsoletoImagen(s snapshotImagenEnDisco) string {
 	}
 	if s.creado.IsZero() {
 		return "incomplete"
+	}
+	if _, err := os.Stat(filepath.Join(m.snapDir(s.nombre), "mem.file")); os.IsNotExist(err) {
+		return "its memory is gone from the copy-on-write store"
 	}
 	req := api.RunRequest{Image: s.clave.Image, VCPUs: s.clave.VCPUs, MemMiB: s.clave.MemMiB, MemMaxMiB: s.clave.MemMaxMiB,
 		DiskMiB: s.clave.DiskMiB, AllowExec: s.clave.AllowExec}
