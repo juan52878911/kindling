@@ -65,14 +65,15 @@ type memoriaPrevia struct {
 }
 
 // volcadoPrevio abre el volcado completo desde el que cuenta el VMM de mc, o
-// da nil si no lo hay o ya no es el mismo fichero.
-func (m *Manager) volcadoPrevio(mc *api.Machine) *memoriaPrevia {
+// da nil si no lo hay o ya no es el mismo fichero. dir es dónde se va a volcar
+// lo que cambió.
+func (m *Manager) volcadoPrevio(mc *api.Machine, dir string) *memoriaPrevia {
 	v, ok := m.memoriaCargada.Load(mc.ID)
 	if !ok || !congelarEnDiff() {
 		return nil
 	}
 	c := v.(memoriaCargada)
-	if c.pid != mc.PID || !huecosFiables(filepath.Dir(m.dir(mc.ID))) {
+	if c.pid != mc.PID || !huecosFiables(filepath.Dir(m.dir(mc.ID))) || !huecosFiables(filepath.Dir(dir)) {
 		return nil
 	}
 	fd, err := syscall.Open(c.ruta, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
@@ -80,7 +81,9 @@ func (m *Manager) volcadoPrevio(mc *api.Machine) *memoriaPrevia {
 		return nil
 	}
 	f := os.NewFile(uintptr(fd), c.ruta)
-	if fi, err := f.Stat(); err != nil || !os.SameFile(fi, c.fi) {
+	// No basta con el inodo: si era un dorado que se borró, ext4 puede dárselo
+	// al volcado de otra máquina.
+	if fi, err := f.Stat(); err != nil || !os.SameFile(fi, c.fi) || fi.Size() != c.fi.Size() || !fi.ModTime().Equal(c.fi.ModTime()) {
 		f.Close()
 		return nil
 	}

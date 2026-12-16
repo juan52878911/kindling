@@ -3,6 +3,7 @@ package machine
 import (
 	"bytes"
 	"context"
+	"errors"
 	"math"
 	"net/http"
 	"os"
@@ -11,9 +12,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/juan52878911/kindling/internal/digest"
 	"github.com/juan52878911/kindling/internal/events"
+	"github.com/juan52878911/kindling/pkg/api"
 )
 
 // Lo que cambió va encima del volcado previo, una página que el invitado puso a
@@ -191,7 +194,8 @@ func TestCommitDeUnaCopiaReutilizaHojas(t *testing.T) {
 			}
 			_, err = f.WriteAt([]byte("!"), 3*porHoja*pagina)
 			f.Close()
-			if err != nil {
+			// Como un disco que se corrompe: el fichero no consta cambiado.
+			if err = errors.Join(err, os.Chtimes(base, time.Time{}, c.fi.ModTime())); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -277,7 +281,7 @@ func TestFreezeDesdeSuPropioVolcado(t *testing.T) {
 		t.Skip("en esta plataforma no hay volcados en diferencial")
 	}
 	A, B, C, D := paginaDe('A'), paginaDe('B'), paginaDe('C'), paginaDe('D')
-	for _, caso := range []string{"diferencial", "falla", "otro VMM", "otro fichero"} {
+	for _, caso := range []string{"diferencial", "falla", "otro VMM", "otro fichero", "el mismo inodo con otra cosa", "no se puede armar"} {
 		t.Run(caso, func(t *testing.T) {
 			m := newTestManager(t)
 			m.bus = events.New()
@@ -321,6 +325,13 @@ func TestFreezeDesdeSuPropioVolcado(t *testing.T) {
 					t.Fatal(err)
 				}
 				escribirPaginas(t, mem, D, D, D)
+			case "el mismo inodo con otra cosa":
+				quiere = "Full"
+				if err := os.WriteFile(mem, bytes.Repeat(D, 3), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			case "no se puede armar":
+				quiere = "Diff Full"
 			}
 			falso.enGancho(func(metodo, ruta string) {
 				if metodo != http.MethodPut || ruta != "/snapshot/create" {
@@ -336,12 +347,29 @@ func TestFreezeDesdeSuPropioVolcado(t *testing.T) {
 				if quiere != "Full" {
 					nombre = memDiff
 				}
+				if caso == "no se puede armar" {
+					if len(ll) == 1 {
+						_ = os.Symlink("/dev/full", filepath.Join(dir, memDiff))
+						return
+					}
+					nombre = "mem.file"
+				}
 				if quiere == "Diff" {
 					escribirPaginas(t, filepath.Join(dir, nombre), nil, D, nil)
 				} else {
 					escribirPaginas(t, filepath.Join(dir, nombre), A, D, C)
 				}
 			})
+			if caso == "no se puede armar" {
+				// Ese freeze falla y la máquina sigue; el siguiente no se fía
+				// del mapa de sucias, que ya empezó de cero.
+				if _, err := m.Freeze(context.Background(), id); err == nil {
+					t.Fatal("congeló sin volcado")
+				}
+				if st := vivaDe(t, m, id).State; st != api.StateRunning {
+					t.Fatalf("tras el fallo quedó %s", st)
+				}
+			}
 			if _, err := m.Freeze(context.Background(), id); err != nil {
 				t.Fatal(err)
 			}

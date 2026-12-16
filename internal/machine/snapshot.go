@@ -528,7 +528,7 @@ func (m *Manager) commit(ctx context.Context, ref, name string, replace bool, co
 	// ser "desde el dorado" (diff_volcado.go). Se olvida ANTES de pedirlo, y
 	// no solo si el commit sale bien: falle lo que falle a partir de aquí, la
 	// plantilla se reanuda con el mapa ya reiniciado.
-	previa := m.volcadoPrevio(mc)
+	previa := m.volcadoPrevio(mc, dir)
 	conSeguimiento := previa != nil
 	if conSeguimiento {
 		defer previa.f.Close()

@@ -3021,7 +3021,7 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	}
 	// O, si despertó de su propio volcado, uno completo armado con él y lo
 	// escrito desde entonces (memoria_previa.go).
-	previa := m.volcadoPrevio(mc)
+	previa := m.volcadoPrevio(mc, m.dir(mc.ID))
 	if previa != nil {
 		defer previa.f.Close()
 	}
