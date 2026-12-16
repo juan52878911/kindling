@@ -20,7 +20,7 @@ func contarDigests(t *testing.T, pausa time.Duration) *atomic.Int32 {
 	digestArbol = func(p string) (string, error) {
 		n.Add(1)
 		time.Sleep(pausa)
-		return digest.Tree(p)
+		return digest.Tree4M(p)
 	}
 	t.Cleanup(func() { digestArbol = antes })
 	return &n
@@ -101,7 +101,7 @@ func TestDigestDiscoBaseNoSeFiaDeLaFecha(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	quiero, _ := digest.Tree(img)
+	quiero, _ := digest.Tree4M(img)
 	if despues == antes || despues != quiero {
 		t.Fatalf("digest tras reescribir la imagen = %q; quería el del contenido nuevo %q (el viejo era %q)", despues, quiero, antes)
 	}

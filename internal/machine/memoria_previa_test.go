@@ -3,13 +3,16 @@ package machine
 import (
 	"bytes"
 	"context"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/juan52878911/kindling/internal/digest"
 	"github.com/juan52878911/kindling/internal/events"
 )
 
@@ -147,6 +150,123 @@ func TestCommitDeUnaCopia(t *testing.T) {
 		if vivaDe(t, m, id).DiffBase != "" {
 			t.Errorf("falla=%v: el mapa de sucias empezó de cero y la copia sigue con base", falla)
 		}
+	}
+}
+
+// El digest del dorado de una copia sale de las hojas del suyo: es el de su
+// fichero, y si el de partida se estropeó en el disco sin que nadie lo viera,
+// el nuevo no lo da por bueno.
+func TestCommitDeUnaCopiaReutilizaHojas(t *testing.T) {
+	if !congelarEnDiff() {
+		t.Skip("en esta plataforma las copias no se vuelcan en diferencial")
+	}
+	const porHoja = 64 << 10 / pagina
+	for _, roto := range []bool{false, true} {
+		m := newTestManager(t)
+		id := newID()
+		falso, _ := plantillaParaCommit(t, m, id)
+		if !huecosFiables(m.root) {
+			t.Skip("el sistema de ficheros no distingue huecos")
+		}
+		paginas := make([][]byte, 4*porHoja)
+		paginas[0], paginas[porHoja], paginas[3*porHoja] = paginaDe('A'), paginaDe('B'), paginaDe('C')
+		base := filepath.Join(m.root, "dorado.mem")
+		escribirPaginas(t, base, paginas...)
+		hojas, err := paseUnico(context.Background(), base, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.hojasMem.apuntar(hojas.Digest(), hojas)
+		c := m.mirarMemoria(id, base)
+		c.digest = hojas.Digest()
+		m.mu.Lock()
+		m.byID[id].DiffBase = base
+		pid := m.byID[id].PID
+		m.mu.Unlock()
+		m.apuntarMemoriaCargada(id, pid, c)
+		if roto {
+			f, err := os.OpenFile(base, os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = f.WriteAt([]byte("!"), 3*porHoja*pagina)
+			f.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		falso.enGancho(func(metodo, ruta string) {
+			if metodo != http.MethodPut || ruta != "/snapshot/create" {
+				return
+			}
+			diff := make([][]byte, 4*porHoja)
+			diff[porHoja+1] = paginaDe('D')
+			_ = os.WriteFile(filepath.Join(m.snapDir("dorado"), "snap.file"), []byte("snap"), 0o644)
+			escribirPaginas(t, filepath.Join(m.snapDir("dorado"), "mem.file"), diff...)
+		})
+		snap, err := m.Commit(context.Background(), id, "dorado", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mem := filepath.Join(m.snapDir("dorado"), "mem.file")
+		if _, ok, err := digest.Matches(mem, snap.MemDigest); err != nil || ok == roto {
+			t.Errorf("roto=%v: el digest casa = %v, %v", roto, ok, err)
+		}
+		if m.hojasMem.de(snap.MemDigest) == nil {
+			t.Error("las hojas del dorado nuevo no quedaron apuntadas")
+		}
+	}
+}
+
+func TestCambiosDesde(t *testing.T) {
+	dir := t.TempDir()
+	if !huecosFiables(dir) {
+		t.Skip("el sistema de ficheros no distingue huecos")
+	}
+	diff := filepath.Join(dir, memDiff)
+	escribirPaginas(t, diff, nil, paginaDe('A'), nil, nil)
+	got := cambiosDesde(diff, []tramo{{0, 2 * pagina}, {3 * pagina, math.MaxInt64}})
+	want := []digest.Range{{From: pagina, To: 2 * pagina}, {From: 2 * pagina, To: 3 * pagina}, {From: math.MaxInt64, To: math.MaxInt64}}
+	if !slices.Equal(got, want) {
+		t.Errorf("cambiosDesde = %v, quería %v", got, want)
+	}
+	if got := cambiosDesde(filepath.Join(dir, "no-esta"), todoElFichero); got != nil {
+		t.Errorf("sin diferencial que leer dio %v, quería nil", got)
+	}
+}
+
+// hojasMem no crece sin fin: se van las más viejas.
+func TestHojasMemTope(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "mem")
+	var h hojasMem
+	var primero string
+	for i := range 6 { // 1 MiB de hashes cada uno
+		f, err := os.Create(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Write([]byte{byte(i + 1)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Truncate(hojasMemMax / 4 / 32 * 64 << 10); err != nil {
+			t.Fatal(err)
+		}
+		l, err := digest.TreeFile(f, nil, nil, nil)
+		f.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			primero = l.Digest()
+		}
+		h.apuntar(l.Digest(), l)
+		h.apuntar(l.Digest(), l) // repetido: no cuenta dos veces
+		if h.de(l.Digest()) == nil {
+			t.Fatal("el último tiene que estar")
+		}
+	}
+	if h.tam != hojasMemMax || len(h.por) != 4 || len(h.ord) != 4 || h.de(primero) != nil {
+		t.Errorf("tam %d, %d entradas, el primero sigue: %v", h.tam, len(h.por), h.de(primero) != nil)
 	}
 }
 

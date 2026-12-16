@@ -4,10 +4,13 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 
+	"github.com/juan52878911/kindling/internal/digest"
 	"github.com/juan52878911/kindling/pkg/api"
 )
 
@@ -28,6 +31,7 @@ type memoriaCargada struct {
 	ruta    string
 	fi      os.FileInfo
 	mapeada bool
+	digest  string // el del fichero, si es el de una plantilla
 }
 
 // mirarMemoria prepara el apunte de ruta. Quien va a lanzar un VMM sobre ella
@@ -137,6 +141,68 @@ func armarMemoria(ctx context.Context, previa *os.File, vivos []tramo, diff, mem
 		return fmt.Errorf("writing what changed since: %w", err)
 	}
 	return nil
+}
+
+// cambiosDesde son los tramos en que el volcado que arma armarMemoria se
+// diferencia de previa: lo que trae diff y lo que el invitado ha devuelto. nil
+// si no se sabe. Antes de armarlo, que borra diff.
+func cambiosDesde(diff string, vivos []tramo) []digest.Range {
+	ts := tramosConDatos(diff)
+	if ts == nil {
+		return nil
+	}
+	out := make([]digest.Range, 0, len(ts)+len(vivos))
+	for _, t := range ts {
+		out = append(out, digest.Range{From: t.ini, To: t.fin})
+	}
+	ini := int64(0)
+	for _, t := range vivos {
+		if t.ini > ini {
+			out = append(out, digest.Range{From: ini, To: t.ini})
+		}
+		ini = t.fin
+	}
+	return append(out, digest.Range{From: ini, To: math.MaxInt64})
+}
+
+// hojasMem guarda los hashes de las últimas memorias de plantilla hasheadas o
+// verificadas, por su digest: el save de una copia toma de ahí los de todo lo
+// que no cambió. Se llena solo al guardar y al verificar; lo que no esté se
+// vuelve a leer.
+type hojasMem struct {
+	mu  sync.Mutex
+	por map[string]*digest.Leaves
+	ord []string // del más viejo al más nuevo
+	tam int64
+}
+
+// hojasMemMax es lo que ocupan como mucho: las de 8 GiB de RAM de invitado.
+const hojasMemMax = 4 << 20
+
+func (h *hojasMem) de(d string) *digest.Leaves {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.por[d]
+}
+
+func (h *hojasMem) apuntar(d string, l *digest.Leaves) {
+	if l == nil || l.Size() > hojasMemMax {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.por[d] != nil {
+		return
+	}
+	if h.por == nil {
+		h.por = map[string]*digest.Leaves{}
+	}
+	h.por[d], h.ord, h.tam = l, append(h.ord, d), h.tam+l.Size()
+	for h.tam > hojasMemMax {
+		h.tam -= h.por[h.ord[0]].Size()
+		delete(h.por, h.ord[0])
+		h.ord = h.ord[1:]
+	}
 }
 
 // actualizarFull pone al día mem.full en el almacén tras un freeze en

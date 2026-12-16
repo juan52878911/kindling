@@ -71,12 +71,12 @@ func TestPaseUnicoDigestIgualQueTree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dNuevo, err := paseUnico(context.Background(), nuevo)
+	dNuevo, err := paseUnico(context.Background(), nuevo, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dNuevo != dHoy || dNuevo != dCrudo {
-		t.Errorf("pase único %s, fallocate+Tree %s, Tree sin perforar %s", dNuevo, dHoy, dCrudo)
+	if d := dNuevo.Digest(); d != dHoy || d != dCrudo {
+		t.Errorf("pase único %s, fallocate+Tree %s, Tree sin perforar %s", d, dHoy, dCrudo)
 	}
 	if got, ok, err := digest.Matches(nuevo, dHoy); err != nil || !ok {
 		t.Errorf("el volcado del pase único no verifica con el digest de hoy: %s, %v", got, err)
@@ -104,7 +104,7 @@ func TestPaseUnicoPerforaCeros(t *testing.T) {
 	nuevo := filepath.Join(dir, "nuevo")
 	want := volcadoDeMuestra(t, nuevo)
 	antes := allocatedBytes(nuevo)
-	if _, err := paseUnico(context.Background(), nuevo); err != nil {
+	if _, err := paseUnico(context.Background(), nuevo, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	despues := allocatedBytes(nuevo)
@@ -164,7 +164,7 @@ func TestPerforarCerosTiradas(t *testing.T) {
 
 // Un volcado que no se puede abrir es un error, no un digest vacío.
 func TestPaseUnicoSinFichero(t *testing.T) {
-	if _, err := paseUnico(context.Background(), filepath.Join(t.TempDir(), "no-esta")); err == nil {
+	if _, err := paseUnico(context.Background(), filepath.Join(t.TempDir(), "no-esta"), nil, nil); err == nil {
 		t.Error("el pase de un volcado que no existe no dio error")
 	}
 }
@@ -303,7 +303,7 @@ func BenchmarkPerforarYDigest(b *testing.B) {
 			b.StopTimer()
 			volcadoDeMuestra(b, p)
 			b.StartTimer()
-			if _, err := paseUnico(context.Background(), p); err != nil {
+			if _, err := paseUnico(context.Background(), p, nil, nil); err != nil {
 				b.Fatal(err)
 			}
 		}

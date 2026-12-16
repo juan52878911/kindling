@@ -428,6 +428,7 @@ type Manager struct {
 	// memoriaCargada: el volcado completo desde el que cuenta sus páginas
 	// sucias el VMM de cada máquina (memoria_previa.go).
 	memoriaCargada sync.Map
+	hojasMem       hojasMem
 
 	// lifecycle serializa las operaciones sobre UNA MISMA máquina. Sin esto, dos
 	// thaw concurrentes rehacen su namespace a la vez y el segundo encuentra el

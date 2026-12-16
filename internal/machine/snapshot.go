@@ -598,11 +598,17 @@ func (m *Manager) commit(ctx context.Context, ref, name string, replace bool, co
 	// Con limpio: el volcado ya está completo y la plantilla reanudada, y un
 	// cliente que se desconecte aquí tiraba un dorado entero por un perforado
 	// cortado.
-	//
+	var previas *digest.Leaves
+	var cambios []digest.Range
 	if previa != nil {
 		diff := filepath.Join(filepath.Dir(memPath), memDiff)
 		if err := os.Rename(memPath, diff); err != nil {
 			return nil, err
+		}
+		if previas = m.hojasMem.de(previa.digest); previas != nil {
+			if cambios = cambiosDesde(diff, vivos); cambios == nil {
+				previas = nil
+			}
 		}
 		if err := armarMemoria(limpio, previa.f, vivos, diff, memPath); err != nil {
 			return nil, fmt.Errorf("putting the memory together: %w", err)
@@ -620,10 +626,12 @@ func (m *Manager) commit(ctx context.Context, ref, name string, replace bool, co
 		}
 		t.marca("holes")
 	} else {
-		var err error
-		if memDigest, err = paseUnico(limpio, memPath); err != nil {
+		hojas, err := paseUnico(limpio, memPath, previas, cambios)
+		if err != nil {
 			return nil, fmt.Errorf("punching holes in and hashing the memory dump: %w", err)
 		}
+		memDigest = hojas.Digest()
+		m.hojasMem.apuntar(memDigest, hojas)
 		t.marca("pass")
 	}
 
@@ -782,7 +790,7 @@ func (m *Manager) commit(ctx context.Context, ref, name string, replace bool, co
 	hecho = true
 	if conSeguimiento && !deFork {
 		c := m.mirarMemoria(mc.ID, memPath)
-		c.mapeada = false
+		c.mapeada, c.digest = false, memDigest
 		m.apuntarMemoriaCargada(mc.ID, mc.PID, c)
 	}
 	// Los digests se acaban de calcular sobre estos mismos ficheros: la
@@ -1071,7 +1079,7 @@ func (m *Manager) verifyIntegrity(snap *api.Snapshot, snapDir string) error {
 		if chk.want == "" {
 			continue
 		}
-		got, ok, err := digest.Matches(filepath.Join(snapDir, chk.file), chk.want)
+		got, hojas, ok, err := digest.MatchesLeaves(filepath.Join(snapDir, chk.file), chk.want)
 		if err != nil {
 			return fmt.Errorf("couldn't read %s to verify its integrity: %w", chk.file, err)
 		}
@@ -1079,6 +1087,9 @@ func (m *Manager) verifyIntegrity(snap *api.Snapshot, snapDir string) error {
 			return marcado(errCorrupto, "snapshot %q is corrupt: %s doesn't match what was frozen "+
 				"(sha256 expected %s…, found %s…). Reimport it with `kling mcp import %s -force`",
 				snap.Name, chk.file, digestCorto(chk.want), digestCorto(got), snap.Name)
+		}
+		if chk.file == "mem.file" {
+			m.hojasMem.apuntar(got, hojas)
 		}
 	}
 	if trasHashearIntegridad != nil {
@@ -2248,7 +2259,9 @@ func (m *Manager) runFromUna(ctx context.Context, req api.RunRequest, ai *arranq
 	mc.MemShared = restaurarComparteMemoria
 	if enDiff {
 		mc.DiffBase = filepath.Join(snapDir, "mem.file")
-		m.apuntarMemoriaCargada(id, pid, m.mirarMemoria(id, mc.DiffBase))
+		c := m.mirarMemoria(id, mc.DiffBase)
+		c.digest = snap.MemDigest
+		m.apuntarMemoriaCargada(id, pid, c)
 	}
 	m.socket[id] = sock
 	m.persist()

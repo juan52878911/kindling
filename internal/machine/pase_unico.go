@@ -18,17 +18,18 @@ import (
 // enteros para perforar, y digest.Tree releía lo asignado para hashear. Tras
 // el volcado casi nada queda en la caché (manager.go, en el congelado), así
 // que cada pase iba al disco: con un modelo de 1,6 GiB, ~11-13 s cada uno.
-// Aquí cada trozo de 4 MiB se lee una vez (con los lectores de digest.Tree),
-// se perforan sus páginas a cero y se hashea lo leído.
+// Aquí cada trozo se lee una vez (con los lectores de digest.Tree), se perforan
+// sus páginas a cero y se hashea lo leído.
+//
+// Con previas, las hojas del volcado del que se armó este (armarMemoria), solo
+// se lee lo que cambia respecto a él: lo demás ya está perforado y hasheado.
 //
 // El digest es el de siempre: el de digest.Tree para el mismo contenido,
-// porque perforar ceros no cambia lo que se lee (un hueco se lee como ceros,
-// y Tree ya trataba un trozo hueco como 4 MiB de ceros). Los dorados de antes
-// verifican igual y los nuevos verifican con digest.Matches sin cambios.
+// porque perforar ceros no cambia lo que se lee (un hueco se lee como ceros).
 //
 // Donde perforarRango es nil (macOS: el mem.file de kling-vz/kling-hv no es
 // RAM cruda; ver perforarHuecos) no se perfora nada y es digest.Tree.
-func paseUnico(ctx context.Context, path string) (string, error) {
+func paseUnico(ctx context.Context, path string, previas *digest.Leaves, cambios []digest.Range) (*digest.Leaves, error) {
 	perforar := perforarRango
 	modo := os.O_RDONLY
 	if perforar != nil {
@@ -36,21 +37,21 @@ func paseUnico(ctx context.Context, path string) (string, error) {
 	}
 	f, err := os.OpenFile(path, modo, 0)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer f.Close()
 	if perforar == nil {
 		if err := ctx.Err(); err != nil {
-			return "", err
+			return nil, err
 		}
-		return digest.TreeFile(f, nil)
+		return digest.TreeFile(f, nil, previas, cambios)
 	}
 	return digest.TreeFile(f, func(off int64, b []byte) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		return perforarCeros(f, off, b, perforar)
-	})
+	}, previas, cambios)
 }
 
 // capaSoltarMinBytes es desde qué tamaño la caché de la capa se suelta tras

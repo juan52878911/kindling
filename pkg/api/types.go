@@ -1080,8 +1080,9 @@ type Snapshot struct {
 	RootfsSHA256 string `json:"rootfs_sha256,omitempty"`
 	SnapSHA256   string `json:"snap_sha256,omitempty"`
 	// RootfsDigest sustituye a RootfsSHA256 desde meta.json v2: el overlay en
-	// árbol de sha256 (internal/digest.Tree, "sha256-tree-4m:<hex>"), en paralelo y
-	// sin leer los huecos. Un dorado lleva uno de los dos.
+	// árbol de sha256 (internal/digest.Tree, "sha256-tree-64k:<hex>"; hasta la v5,
+	// "sha256-tree-4m:"), en paralelo y sin leer los huecos. Un dorado lleva uno
+	// de los dos.
 	RootfsDigest string `json:"rootfs_digest,omitempty"`
 	// MemDigest es el digest en árbol del mem.file (internal/digest.Tree, con
 	// su prefijo): la RAM del invitado, perforada, así que hashearlo solo lee
@@ -1090,7 +1091,7 @@ type Snapshot struct {
 	// firma v2. Los dorados de antes no lo llevan y no se comprueba.
 	MemDigest string `json:"mem_digest,omitempty"`
 	// ImageDigest y BaseDigest son el disco de solo lectura sobre el que se
-	// congeló (internal/digest.Tree, con su prefijo): ImageDigest el ext4 de
+	// congeló (internal/digest.Tree4M, con su prefijo): ImageDigest el ext4 de
 	// la imagen, o su capa si va por capas, y BaseDigest la base de esa capa
 	// (vacío en una monolítica). El overlay y la RAM del dorado solo valen
 	// sobre ese disco: si cambia por debajo, sus copias restauran una caché de
