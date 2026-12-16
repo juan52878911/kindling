@@ -30,6 +30,9 @@ package machine
 //     de página, con el tope que su cgroup ya tiene (memory.swap.max); las
 //     páginas limpias del dorado se releen del mem.file si hacen falta.
 //
+// Aparte, una vez por VMM y sin esperar a que esté quieto, se suelta su
+// ejecutable (soltarBinarioVMM).
+//
 // QUIETA es más estricto que "sin peticiones": sin nada en curso por el daemon
 // (exec, shell, ficheros, sesiones) y con el VMM gastando menos de cpuOciosaPct
 // de un núcleo en TODAS las vueltas desde hace IdleAfter. Una con un puerto
@@ -68,6 +71,9 @@ const (
 	// como espera por memoria en el PSI del host, que es lo que miran la
 	// admisión y la reacción a la presión.
 	reclamoPorVuelta = 4
+	// binariosPorVuelta acota los ejecutables que se sueltan en una vuelta: son
+	// 0,4 ms cada uno, y al readoptar muchas máquinas tocan todas a la vez.
+	binariosPorVuelta = 32
 	// reclamoCacheMinMiB es lo que tiene que haber crecido la memoria propia
 	// de una máquina desde la última vez para volver a soltarle la caché: con
 	// menos no compensa lo que tardará en leerla otra vez.
@@ -105,6 +111,8 @@ type quietud struct {
 	paso  pasoReclamo // por dónde va en esta quietud
 	// soltada es cuándo se le pidió soltar la caché (pasoCache).
 	soltada time.Time
+	// binario: ya se soltó el ejecutable de su VMM (o no se puede).
+	binario bool
 	// base son los MiB propios que le quedaron tras soltar la caché. Pasa de
 	// una quietud a la siguiente, no de un VMM a otro.
 	base int64
@@ -123,6 +131,7 @@ type reclamoOciosas struct {
 	swaps    func() ([]byte, error)
 	reclamar func(dir string, bytes int64) error
 	propia   func(pid int) (propia, deFichero int64)
+	binario  func(pid int) error
 }
 
 // reclamoPendiente es una máquina a la que le toca un paso.
@@ -248,9 +257,15 @@ func (m *Manager) vueltaReclamo() []reclamoPendiente {
 	}
 	m.mu.RUnlock()
 
+	soltarBinario := r.binario
+	if soltarBinario == nil {
+		soltarBinario = soltarBinarioVMM
+	}
+
 	ahora := m.pres.now()
 	nuevas := make(map[string]*quietud, len(vivas))
 	var tocan []reclamoPendiente
+	binarios := 0
 	for _, v := range vivas {
 		cpu, ok := cpuDe(v.pid, v.sock)
 		if !ok {
@@ -262,8 +277,18 @@ func (m *Manager) vueltaReclamo() []reclamoPendiente {
 			// Una lectura menor que la anterior es otro VMM con el mismo id
 			// (se congeló y despertó entre vueltas): empieza de cero.
 			q = &quietud{desde: ahora, base: memoriaPropiaBase}
-		case !m.quieta(v.id, q, cpu, ahora):
-			q = &quietud{desde: ahora, base: q.base}
+		default:
+			// Segunda vuelta que se ve este VMM, quieto o no: ya arrancó.
+			if !q.binario && m.jailerJailed && binarios < binariosPorVuelta {
+				binarios++
+				q.binario = true
+				if err := soltarBinario(v.pid); err != nil {
+					log.Printf("idle reclaim: %s: keeping the VMM's executable in memory: %v", shortID(v.id), err)
+				}
+			}
+			if !m.quieta(v.id, q, cpu, ahora) {
+				q = &quietud{desde: ahora, base: q.base, binario: q.binario}
+			}
 		}
 		q.cpu, q.leida = cpu, ahora
 		nuevas[v.id] = q

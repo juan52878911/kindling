@@ -483,3 +483,44 @@ func TestReclamoOciosasNoTocaLasQueSeUsan(t *testing.T) {
 		t.Fatalf("%d trozos y %d peticiones a una recién usada", b.contar(dir), n.Load())
 	}
 }
+
+// El ejecutable del VMM se suelta una vez por VMM, trabaje o no, y solo si es
+// una copia suya (jailer). Que falle no para el resto del reclamo.
+func TestReclamoOciosasSueltaElEjecutableUnaVez(t *testing.T) {
+	b := nuevoBancoOciosas(t, config.IdleReclaimAuto)
+	b.maquina(t, ociosaUna, 100, 64, nil)
+	b.maquina(t, ociosaOtra, 200, 64, nil)
+	soltados := map[int]int{}
+	b.m.ociosas.binario = func(pid int) error {
+		soltados[pid]++
+		if pid == 200 {
+			return errors.New("no se deja")
+		}
+		return nil
+	}
+	b.pasarVueltas(30 * time.Second)
+	if len(soltados) != 0 {
+		t.Fatalf("sin jailer el ejecutable es de todos, y lo soltó: %v", soltados)
+	}
+	b.m.jailerJailed = true
+	for range 20 {
+		b.mu.Lock()
+		b.cpu[100] += 8 * time.Second // ocupada
+		b.mu.Unlock()
+		b.pasarVueltas(10 * time.Second)
+	}
+	if soltados[100] != 1 || soltados[200] != 1 {
+		t.Errorf("veces que se soltó el de cada VMM: %v", soltados)
+	}
+	if b.contar(b.m.dirCgroup(ociosaOtra)) == 0 {
+		t.Error("la que no se dejó ya no se reclama")
+	}
+	// Otro VMM con el mismo id, tras congelar y despertar.
+	b.mu.Lock()
+	b.cpu[100] = 0
+	b.mu.Unlock()
+	b.pasarVueltas(20 * time.Second)
+	if soltados[100] != 2 {
+		t.Errorf("con el VMM nuevo: %v", soltados)
+	}
+}
