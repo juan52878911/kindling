@@ -30,6 +30,16 @@ import (
 // precargaMaxBytes de un volcado que ya nadie va a cargar. Devuelve cuántos
 // bytes leyó.
 func precargar(ctx context.Context, path string) int64 {
+	return precargarComo(ctx, path, path)
+}
+
+// precargarComo trae a la caché los tramos de path que en mapa son datos.
+func precargarComo(ctx context.Context, path, mapa string) int64 {
+	g, err := os.Open(mapa)
+	if err != nil {
+		return 0
+	}
+	defer g.Close()
 	f, err := os.Open(path)
 	if err != nil {
 		return 0
@@ -43,11 +53,11 @@ func precargar(ctx context.Context, path string) int64 {
 	buf := make([]byte, precargaTrozo)
 	var leidos int64
 	for off := int64(0); off < size; {
-		data, err := f.Seek(off, seekData)
+		data, err := g.Seek(off, seekData)
 		if err != nil {
 			return leidos // ENXIO: no quedan datos
 		}
-		hole, err := f.Seek(data, seekHole)
+		hole, err := g.Seek(data, seekHole)
 		if err != nil {
 			hole = size
 		}
@@ -88,14 +98,18 @@ var precargasEnCurso atomic.Int32
 
 // precargarEnFondo lanza precargar de path en segundo plano si hay turno
 // (precargasMax), y dice si lo lanzó. La precarga para cuando ctx se cancela:
-// quien la lanza lo cancela si el thaw aborta.
-func precargarEnFondo(ctx context.Context, path string) bool {
+// quien la lanza lo cancela si el thaw aborta. Antes de path entero van sus
+// tramos con datos en cada uno de antes.
+func precargarEnFondo(ctx context.Context, path string, antes ...string) bool {
 	if precargasEnCurso.Add(1) > precargasMax {
 		precargasEnCurso.Add(-1)
 		return false
 	}
 	go func() {
 		defer precargasEnCurso.Add(-1)
+		for _, mapa := range antes {
+			precargarComo(ctx, path, mapa)
+		}
 		precargar(ctx, path)
 	}()
 	return true

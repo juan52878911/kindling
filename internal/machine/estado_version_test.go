@@ -116,6 +116,10 @@ func TestEstadoEsquemaConDiff(t *testing.T) {
 	if _, err := esquema.Comprobar(m.statePath(), b, versionEstado); !esquema.EsMasNuevo(err) {
 		t.Fatalf("un binario que solo conoce el esquema %d lo aceptaría: %v", versionEstado, err)
 	}
+	deImagen := api.Machine{ID: "x", DiffBase: "/x/snapshots/kling-img-1/mem.file", ImageSnapshot: "kling-img-1"}
+	if v := esquemaParaEscribir([]api.Machine{deImagen}); v != versionEstadoCampos {
+		t.Fatalf("copia de un snapshot por imagen en diferencial: esquema %d; quería %d", v, versionEstadoCampos)
+	}
 	m2 := newTestManager(t)
 	m2.root = m.root
 	m2.load()

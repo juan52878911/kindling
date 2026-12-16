@@ -528,6 +528,7 @@ func (m *Manager) commit(ctx context.Context, ref, name string, replace bool, co
 	// ser "desde el dorado" (diff_volcado.go). Se olvida ANTES de pedirlo, y
 	// no solo si el commit sale bien: falle lo que falle a partir de aquí, la
 	// plantilla se reanuda con el mapa ya reiniciado.
+	capas := m.memoriaEnDisco(mc)
 	m.olvidarDiffBase(mc.ID)
 	// En macOS el VMM, confinado, no escribe en snapshots/: vuelca en el
 	// directorio de su máquina y el daemon lo clona a su sitio
@@ -539,8 +540,16 @@ func (m *Manager) commit(ctx context.Context, ref, name string, replace bool, co
 		quitarVolcadoTemporal(mdir)
 		defer quitarVolcadoTemporal(mdir)
 	}
-	if err := lento.Snapshot(ctx, volSnap, volMem); err != nil {
-		return nil, err
+	if capas != nil {
+		if err := lento.SnapshotDiff(ctx, volSnap, volMem); err != nil {
+			log.Printf("commit %s: couldn't dump only what changed, dumping all its memory: %v", mc.Name, err)
+			capas = nil
+		}
+	}
+	if capas == nil {
+		if err := volcarEntera(ctx, lento, mc.PID, volSnap, volMem); err != nil {
+			return nil, err
+		}
 	}
 	if volSnap != snapPath {
 		mdir := m.dir(mc.ID)
@@ -582,6 +591,12 @@ func (m *Manager) commit(ctx context.Context, ref, name string, replace bool, co
 	// cliente que se desconecte aquí tiraba un dorado entero por un perforado
 	// cortado.
 	//
+	if capas != nil {
+		if err := armarMemoria(limpio, capas, memPath); err != nil {
+			return nil, fmt.Errorf("putting the memory together: %w", err)
+		}
+		t.marca("assemble")
+	}
 	// Un dorado perfora y hashea su memoria en un solo pase (paseUnico,
 	// C9-02): el digest es el mismo que daban fallocate y digest.Tree. El
 	// temporal de un fork no graba digest de memoria (ver abajo): solo
@@ -2028,10 +2043,7 @@ func (m *Manager) runFromUna(ctx context.Context, req api.RunRequest, ai *arranq
 	// entera (F-01).
 	// Con seguimiento de páginas sucias si la copia se va a congelar en
 	// diferencial (diff_volcado.go): solo lo que escriba desde el dorado.
-	// No la de un snapshot por imagen: su volcado no debe depender de una
-	// caché que el daemon poda (ni de un campo, ImageSnapshot, que un kling
-	// anterior no conoce).
-	enDiff := cargarConSeguimiento(ai != nil, req.OnTTL)
+	enDiff := cargarConSeguimiento(ai != nil, m.cow.actual(), req.OnTTL)
 	// macOS: las rutas del daemon, para que el VMM no abra las del snap.file
 	// (reapuntar.go). En Linux, nil.
 	rp, rerr := m.reapuntarDe(ctx, c, pid, func() (*fc.Repoint, error) {

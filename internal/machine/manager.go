@@ -856,7 +856,9 @@ func (m *Manager) load() {
 //	   con efecto (cmd, entrypoint, share_wait, volume_wait, net_mibps; ver
 //	   necesitaV3). Un kling ≤ v0.20 lee ≤ 2 y, en su siguiente escritura, los
 //	   perdería: la máquina volvería a arrancar con el comando de la imagen,
-//	   sin esperar a sus carpetas o con el caudal del daemon. Con el 3 se
+//	   sin esperar a sus carpetas o con el caudal del daemon. También con una
+//	   copia de un snapshot por imagen que se congela en diferencial: esos
+//	   kling no conocen image_snapshot y no sabrían despertarla. Con el 3 se
 //	   niega a arrancar, y -rollback devuelve el state.json.v<N>.bak.
 //	4: el mismo formato, con alguna máquina con puentes al host (host_ports,
 //	   kling run -host-port) o anidada (nested, anidada.go). Un kling ≤ v1.0
@@ -890,7 +892,7 @@ func esquemaParaEscribir(list []api.Machine) int {
 		if len(list[i].HostPorts) > 0 || list[i].Nested {
 			return versionEstadoPuentes
 		}
-		if necesitaV3(&list[i]) {
+		if necesitaV3(&list[i]) || (list[i].DiffBase != "" && list[i].ImageSnapshot != "") {
 			v = versionEstadoCampos
 		}
 		if list[i].DiffBase != "" && v < versionEstadoDiff {
@@ -3178,7 +3180,7 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	if enDiff {
 		verr = lento.SnapshotDiff(ctx, snapPath, memPath)
 	} else {
-		verr = lento.Snapshot(ctx, snapPath, memPath)
+		verr = volcarEntera(ctx, lento, mc.PID, snapPath, memPath)
 	}
 	if err := verr; err != nil {
 		// Lo que Firecracker llegó a escribir no vale: un mem.file a medias
@@ -3346,14 +3348,15 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	// nadie hasta el próximo freeze.
 	traza.paso("huecos")
 	// Esa se lee en segundo plano, con turno (precargarEnFondo): ocupa más
-	// que el diff, y el freeze no tiene por qué esperarla.
+	// que el diff, y el freeze no tiene por qué esperarla. Primero lo que esta
+	// copia ha escrito alguna vez, que es lo que tocará al despertar.
 	switch {
 	case full != "":
 		dropCache(memPath)
 		if allocatedBytes(full) > cacheTibiaMaxBytes {
 			dropCache(full)
 		} else {
-			precargarEnFondo(context.Background(), full)
+			precargarEnFondo(context.Background(), full, memPath)
 		}
 	case allocatedBytes(memPath) > cacheTibiaMaxBytes:
 		dropCache(memPath)

@@ -67,12 +67,16 @@ func congelarEnDiff() bool {
 }
 
 // cargarConSeguimiento dice si una copia se carga con seguimiento de páginas
-// sucias (diferencial al congelar). porImagen: viene de un snapshot por imagen.
+// sucias (diferencial al congelar). porImagen: viene de un snapshot por imagen,
+// y entonces solo si el volcado puede compartir bloques con él (cow, el modo en
+// uso): así el despertar no copia nada. Sin eso vuelca entera, como siempre.
+// Mientras la copia exista, retirarSnapshot se niega a borrar su base.
 // Una copia on_ttl=remove no se congela nunca: seguirla solo añadiría una salida
 // de EPT por primera escritura a cada página. Si alguien la congela a mano, no
 // tiene DiffBase (solo se fija con seguimiento) y vuelca la RAM entera.
-func cargarConSeguimiento(porImagen bool, onTTL string) bool {
-	return congelarEnDiff() && !porImagen && onTTL != api.OnTTLRemove
+func cargarConSeguimiento(porImagen bool, cow, onTTL string) bool {
+	return congelarEnDiff() && onTTL != api.OnTTLRemove &&
+		(!porImagen || cow == cowModoStore || cow == cowModoReflink)
 }
 
 // existe dice si hay algo en path.
@@ -108,6 +112,24 @@ func (m *Manager) olvidarDiffBase(id string) {
 // ahí llevaría al daemon (root) a escribir datos del invitado en un fichero
 // del host, o a meter uno del host en la RAM del invitado.
 func aplicarDiff(ctx context.Context, diffPath, dstPath string) error {
+	if err := escribirDiff(ctx, diffPath, dstPath); err != nil {
+		return err
+	}
+	// El fsync se queda aunque mem.full no tenga que sobrevivir a un corte:
+	// es lo único que dice si la escritura llegó al disco. Un error de
+	// escritura diferido (EIO) sin él no se ve, y si la caché suelta esas
+	// páginas el VMM leería las viejas: memoria del invitado corrupta sin
+	// aviso.
+	out, err := abrirPropio(dstPath, os.O_RDWR)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	return out.Sync()
+}
+
+// escribirDiff es aplicarDiff sin llevarlo a disco.
+func escribirDiff(ctx context.Context, diffPath, dstPath string) error {
 	in, err := abrirPropio(diffPath, os.O_RDONLY)
 	if err != nil {
 		return err
@@ -176,12 +198,7 @@ func aplicarDiff(ctx context.Context, diffPath, dstPath string) error {
 		}
 		off = fin
 	}
-	// El fsync se queda aunque mem.full no tenga que sobrevivir a un corte:
-	// es lo único que dice si la escritura llegó al disco. Un error de
-	// escritura diferido (EIO) sin él no se ve, y si la caché suelta esas
-	// páginas el VMM leería las viejas: memoria del invitado corrupta sin
-	// aviso.
-	return out.Sync()
+	return nil
 }
 
 // fusionarDiff deja en acum todo lo escrito desde el dorado: el diff que
