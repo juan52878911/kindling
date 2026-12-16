@@ -373,13 +373,12 @@ func (m *Manager) start(ctx context.Context, ref string, envKV []string) (*api.M
 		return devolver(err)
 	}
 
-	// El volcado que pueda conservar una failed deja de valer en cuanto el
-	// invitado arranque y escriba en su disco: cargarlo después (un thaw, o
-	// reconcile dándola por warm) pondría aquella memoria sobre otro disco.
-	if eraFallida {
-		m.borrarVolcado(mc.ID)
-		volcadoBorrado = true
-	}
+	// El volcado que quede —el que conserva una failed, o uno que un thaw o un
+	// Stop no pudieron borrar— deja de valer en cuanto el invitado arranque y
+	// escriba en su disco: cargarlo después (un thaw, o reconcile dándola por
+	// warm) pondría aquella memoria sobre otro disco.
+	m.borrarVolcado(mc.ID)
+	volcadoBorrado = true
 	start := time.Now()
 	// Sin su máquina en disco no se lanza: un VMM sin registro es, al volver
 	// el daemon, un huérfano que reconcile mata (ver persistirYa).
