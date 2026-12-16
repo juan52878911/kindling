@@ -135,6 +135,16 @@ func escribirDiff(ctx context.Context, diffPath, dstPath string) error {
 		return err
 	}
 	defer in.Close()
+	fi, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	return escribirTramos(ctx, in, dstPath, []tramo{{0, fi.Size()}})
+}
+
+// escribirTramos escribe en dstPath, en su sitio, los datos que tenga in en
+// cada uno de ts.
+func escribirTramos(ctx context.Context, in *os.File, dstPath string, ts []tramo) error {
 	out, err := abrirPropio(dstPath, os.O_RDWR)
 	if err != nil {
 		return err
@@ -154,7 +164,16 @@ func escribirDiff(ctx context.Context, diffPath, dstPath string) error {
 	}
 	clonar := true
 	buf := make([]byte, 1<<20)
-	for off := int64(0); off < tam; {
+	for _, t := range ts {
+		if err := escribirTramo(ctx, in, out, t.ini, min(t.fin, tam), &clonar, buf); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func escribirTramo(ctx context.Context, in, out *os.File, off, tam int64, clonar *bool, buf []byte) error {
+	for off < tam {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -165,7 +184,7 @@ func escribirDiff(ctx context.Context, diffPath, dstPath string) error {
 		if ini >= tam {
 			break
 		}
-		if clonar && fin-ini >= bloqueDisperso && ini%bloqueDisperso == 0 {
+		if *clonar && fin-ini >= bloqueDisperso && ini%bloqueDisperso == 0 {
 			// El tramo entero menos la cola no alineada (en un volcado de
 			// páginas no la hay).
 			l := (fin - ini) / bloqueDisperso * bloqueDisperso
@@ -176,7 +195,7 @@ func escribirDiff(ctx context.Context, diffPath, dstPath string) error {
 				}
 				ini += l
 			} else {
-				clonar = false // no en este sistema de ficheros: el resto se copia
+				*clonar = false // no en este sistema de ficheros: el resto se copia
 			}
 		}
 		for p := ini; p < fin; {

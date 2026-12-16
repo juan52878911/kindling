@@ -20,12 +20,15 @@ func TestArmarMemoria(t *testing.T) {
 	base, acum, mem := filepath.Join(dir, "base"), filepath.Join(dir, "acum"), filepath.Join(dir, "mem.file")
 	A, B, C, D, E, cero := paginaDe('A'), paginaDe('B'), paginaDe('C'), paginaDe('D'), paginaDe('E'), make([]byte, pagina)
 	escribirPaginas(t, base, A, B, C, nil)
+	if err := os.Link(base, filepath.Join(dir, "jail")); err != nil { // los jails la enlazan
+		t.Fatal(err)
+	}
 	escribirPaginas(t, acum, nil, D, cero, nil)
 	escribirPaginas(t, mem, nil, E, nil, B)
 	if err := os.Chmod(mem, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := armarMemoria(context.Background(), []string{base, acum}, mem); err != nil {
+	if err := armarMemoria(context.Background(), []string{base, acum}, []tramo{{0, 4 * int64(pagina)}}, mem); err != nil {
 		t.Fatal(err)
 	}
 	for i, q := range [][]byte{A, E, cero, B} {
@@ -45,9 +48,23 @@ func TestArmarMemoria(t *testing.T) {
 		t.Errorf("permisos %v, quería los del volcado", fi.Mode().Perm())
 	}
 
+	// Lo que el invitado devolvió no sale de las capas.
+	if err := os.Remove(mem); err != nil {
+		t.Fatal(err)
+	}
+	escribirPaginas(t, mem, nil, nil, nil, nil)
+	if err := armarMemoria(context.Background(), []string{base}, []tramo{{0, pagina}, {2 * pagina, 1 << 40}}, mem); err != nil {
+		t.Fatal(err)
+	}
+	for i, q := range [][]byte{A, cero, C, cero} {
+		if !bytes.Equal(leerPaginas(t, mem, 4)[i], q) {
+			t.Errorf("con la página 1 devuelta, la %d está mal", i)
+		}
+	}
+
 	// Sin la base no hay nada que armar, y no queda el diferencial suelto.
 	escribirPaginas(t, mem, A)
-	if err := armarMemoria(context.Background(), []string{filepath.Join(dir, "no")}, mem); err == nil {
+	if err := armarMemoria(context.Background(), []string{filepath.Join(dir, "no")}, nil, mem); err == nil {
 		t.Error("sin base tenía que fallar")
 	}
 	if existe(filepath.Join(dir, memDiff)) {

@@ -529,6 +529,7 @@ func (m *Manager) commit(ctx context.Context, ref, name string, replace bool, co
 	// no solo si el commit sale bien: falle lo que falle a partir de aquí, la
 	// plantilla se reanuda con el mapa ya reiniciado.
 	capas := m.memoriaEnDisco(mc)
+	var vivos []tramo
 	m.olvidarDiffBase(mc.ID)
 	// En macOS el VMM, confinado, no escribe en snapshots/: vuelca en el
 	// directorio de su máquina y el daemon lo clona a su sitio
@@ -544,6 +545,8 @@ func (m *Manager) commit(ctx context.Context, ref, name string, replace bool, co
 		if err := lento.SnapshotDiff(ctx, volSnap, volMem); err != nil {
 			log.Printf("commit %s: couldn't dump only what changed, dumping all its memory: %v", mc.Name, err)
 			capas = nil
+		} else {
+			vivos = ramDeSuFichero(mc.PID)
 		}
 	}
 	if capas == nil {
@@ -592,7 +595,7 @@ func (m *Manager) commit(ctx context.Context, ref, name string, replace bool, co
 	// cortado.
 	//
 	if capas != nil {
-		if err := armarMemoria(limpio, capas, memPath); err != nil {
+		if err := armarMemoria(limpio, capas, vivos, memPath); err != nil {
 			return nil, fmt.Errorf("putting the memory together: %w", err)
 		}
 		t.marca("assemble")

@@ -37,9 +37,10 @@ func (m *Manager) memoriaEnDisco(mc *api.Machine) []string {
 }
 
 // armarMemoria convierte el diferencial mem en un volcado completo: capas, de
-// abajo arriba, y él encima. No sincroniza: quien necesita que sea durable lo
-// hace con el resto del snapshot.
-func armarMemoria(ctx context.Context, capas []string, mem string) (err error) {
+// abajo arriba y solo en los tramos que el invitado no ha devuelto
+// (ramDeSuFichero), y él encima. No sincroniza: quien necesita que sea durable
+// lo hace con el resto del snapshot.
+func armarMemoria(ctx context.Context, capas []string, vivos []tramo, mem string) (err error) {
 	diff := filepath.Join(filepath.Dir(mem), memDiff)
 	if err := os.Rename(mem, diff); err != nil {
 		return err
@@ -49,24 +50,22 @@ func armarMemoria(ctx context.Context, capas []string, mem string) (err error) {
 			err = rerr
 		}
 	}()
-	if err := clonarFichero(capas[0], mem); err != nil {
-		if err := copiarFicheroDisperso(ctx, capas[0], mem); err != nil {
-			return fmt.Errorf("copying the memory it started from: %w", err)
-		}
-	}
 	// Del mismo dueño y con los mismos permisos que el que escribió el VMM.
 	d, err := abrirPropio(diff, os.O_RDONLY)
 	if err != nil {
 		return err
 	}
 	defer d.Close()
-	f, err := abrirPropio(mem, os.O_RDONLY)
+	fi, err := d.Stat()
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(mem, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	fi, err := d.Stat()
-	if err != nil {
+	if err := f.Truncate(fi.Size()); err != nil {
 		return err
 	}
 	if st, ok := fi.Sys().(*syscall.Stat_t); ok && os.Geteuid() == 0 {
@@ -77,10 +76,24 @@ func armarMemoria(ctx context.Context, capas []string, mem string) (err error) {
 	if err := f.Chmod(fi.Mode().Perm()); err != nil {
 		return err
 	}
-	for _, capa := range append(capas[1:len(capas):len(capas)], diff) {
-		if err := escribirDiff(ctx, capa, mem); err != nil {
-			return fmt.Errorf("writing what changed since: %w", err)
+	for i, capa := range capas {
+		abrir := func(p string) (*os.File, error) { return abrirPropio(p, os.O_RDONLY) }
+		if i == 0 {
+			// La base es del daemon, y los jails la enlazan (enlaces duros).
+			abrir = os.Open
 		}
+		c, err := abrir(capa)
+		if err != nil {
+			return err
+		}
+		err = escribirTramos(ctx, c, mem, vivos)
+		c.Close()
+		if err != nil {
+			return fmt.Errorf("copying the memory it started from: %w", err)
+		}
+	}
+	if err := escribirDiff(ctx, diff, mem); err != nil {
+		return fmt.Errorf("writing what changed since: %w", err)
 	}
 	return nil
 }

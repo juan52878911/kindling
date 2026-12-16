@@ -2,9 +2,11 @@ package machine
 
 import (
 	"context"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -106,5 +108,48 @@ func TestVolcarEntera(t *testing.T) {
 				t.Fatalf("volcados %q, quería %q", got, c.quiere)
 			}
 		})
+	}
+}
+
+// Lo que el invitado devolvió es memoria anónima en el sitio justo del
+// fichero; cualquier otra cosa se da por viva.
+func TestRAMDeSuFichero(t *testing.T) {
+	const M = math.MaxInt64
+	const de = " rw-p %s 00:63 259 /cow/m/a/mem.full\n"
+	linea := func(rango, off string) string { return rango + strings.Replace(de, "%s", off, 1) }
+	const anon = " rw-p 00000000 00:00 0\n"
+	for nombre, c := range map[string]struct {
+		mapas  string
+		quiere []tramo
+	}{
+		"entero": {linea("10000000-20000000", "00000000"), []tramo{{0, M}}},
+		"con un hueco devuelto": {
+			linea("10000000-10400000", "00000000") + "10400000-10800000" + anon + linea("10800000-20000000", "00800000"),
+			[]tramo{{0, 0x400000}, {0x800000, M}}},
+		"hueco en dos trozos": {
+			linea("10000000-10400000", "00000000") + "10400000-10600000" + anon + "10600000-10800000" + anon + linea("10800000-20000000", "00800000"),
+			[]tramo{{0, 0x400000}, {0x800000, M}}},
+		"hueco con un corte": {
+			linea("10000000-10400000", "00000000") + "10400000-10500000" + anon + "10600000-10800000" + anon + linea("10800000-20000000", "00800000"),
+			[]tramo{{0, 0x400000}, {0x400000, M}}},
+		"otra región de la RAM": {
+			linea("10000000-10400000", "00000000") + "10400000-10800000" + anon + linea("30000000-40000000", "00800000"),
+			[]tramo{{0, 0x400000}, {0x400000, M}}},
+		"el principio y el final no se saben": {
+			"0ff00000-10000000" + anon + linea("10000000-10400000", "00100000") + "10400000-10800000" + anon,
+			[]tramo{{0, M}}},
+		"dos ficheros": {
+			linea("10000000-10400000", "00000000") + "10800000-20000000 rw-p 00800000 00:63 777 /otro\n",
+			[]tramo{{0, M}}},
+		"ilegible": {linea("10000000-10400000", "zz"), []tramo{{0, M}}},
+		"anónima":  {mapasEnFrio, []tramo{{0, M}}},
+	} {
+		procFalso(t, 77, "VmSwap:\t0 kB\n", c.mapas)
+		if got := ramDeSuFichero(77); !slices.Equal(got, c.quiere) {
+			t.Errorf("%s: %x, quería %x", nombre, got, c.quiere)
+		}
+	}
+	if got := ramDeSuFichero(78); !slices.Equal(got, []tramo{{0, M}}) {
+		t.Errorf("sin proceso: %x", got)
 	}
 }
