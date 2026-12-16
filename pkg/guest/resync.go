@@ -98,7 +98,12 @@ func guardarTiempos(f func(t *ResyncTiempos)) {
 func us(d time.Duration) int64 { return d.Microseconds() }
 
 // ResyncHandler sirve POST /resync (y GET, los tiempos del último).
-func ResyncHandler() http.HandlerFunc {
+func ResyncHandler() http.HandlerFunc { return resyncHandler(nil) }
+
+// resyncHandler es ResyncHandler para un agente que espera al host
+// (arranque_tardio.go): tomar acepta el GuestResync.Start y devuelve cómo
+// lanzarlo (Agent.tomarArranque).
+func resyncHandler(tomar func(*api.GuestStart) (func(), bool)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			tiemposMu.Lock()
@@ -200,8 +205,21 @@ func ResyncHandler() http.HandlerFunc {
 		// cabe en ella) y lo que de eso fue la comprobación del origen. Al
 		// menos 1 µs: 0 significa "agente anterior".
 		origen, _ := r.Context().Value(origenResyncKey{}).(time.Duration)
+		var arrancar func()
+		aceptado, segundo := false, req.Restore
+		// Si el host ya no espera la respuesta da esta copia por muerta y hará
+		// otra: lanzar aquí el servicio sería ejecutarlo dos veces.
+		if req.Start != nil && tomar != nil && req.Restore == api.ResyncInstance && r.Context().Err() == nil {
+			arrancar, aceptado = tomar(req.Start)
+			if aceptado && arrancar == nil {
+				// Repetido, con el servicio ya lanzado: lo que corre es de
+				// esta máquina, no del dorado.
+				segundo = api.ResyncThaw
+			}
+		}
 		_ = json.NewEncoder(w).Encode(api.GuestResyncResult{SkewMS: skew.Milliseconds(), Ready: &st, Generation: gen,
-			CriticalUS: max(us(time.Since(inicio)+origen), 1), OriginUS: max(us(origen), 1)})
+			CriticalUS: max(us(time.Since(inicio)+origen), 1), OriginUS: max(us(origen), 1),
+			Started: aceptado})
 		tResp := time.Since(t0)
 		critico := time.Since(inicio)
 		guardarTiempos(func(t *ResyncTiempos) {
@@ -212,7 +230,13 @@ func ResyncHandler() http.HandlerFunc {
 			return
 		}
 		diferido = true
-		go vigilarSegundoTiempo(req.Restore, gen)
+		go func() {
+			vigilarSegundoTiempo(segundo, gen)
+			// Ya con el machine-id nuevo y sin los procesos del dorado.
+			if arrancar != nil {
+				arrancar()
+			}
+		}()
 	}
 }
 

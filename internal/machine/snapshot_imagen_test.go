@@ -295,7 +295,7 @@ func TestSnapshotImagenEntregaLoDeLaMaquina(t *testing.T) {
 	mc.Forwards = map[string]string{"8080": u.Host}
 	m.mu.Unlock()
 
-	ai := &arranqueImagen{env: map[string]string{"PASSWORD": "s3cr3t"}, comando: &api.MachineCmd{Cmd: []string{"--port", "9"}}}
+	ai := &api.GuestStart{Env: map[string]string{"PASSWORD": "s3cr3t"}, Cmd: &api.MachineCmd{Cmd: []string{"--port", "9"}}}
 	if err := m.entregarMaquina(context.Background(), "copia", ai); err != nil {
 		t.Fatal(err)
 	}

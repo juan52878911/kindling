@@ -205,7 +205,7 @@ func TestResyncCopiaNoEntregaSinResync(t *testing.T) {
 	}))
 	capturarLog(t)
 	snap := &api.Snapshot{Name: "dorado", CreatedAt: time.Now()}
-	if _, err := m.resyncCopia(context.Background(), id, snap, 0); !errors.Is(err, errCopiaMuerta) {
+	if _, err := m.resyncCopia(context.Background(), id, snap, 0, nil); !errors.Is(err, errCopiaMuerta) {
 		t.Fatalf("resyncCopia entregó una copia cuyo agente no resincronizó: %v", err)
 	}
 	mu.Lock()
@@ -214,7 +214,7 @@ func TestResyncCopiaNoEntregaSinResync(t *testing.T) {
 	}
 	n, fallos = 0, 0
 	mu.Unlock()
-	if r, err := m.resyncCopia(context.Background(), id, snap, 0); err != nil || !r.ok {
+	if r, err := m.resyncCopia(context.Background(), id, snap, 0, nil); err != nil || !r.ok {
 		t.Fatalf("con el reintento bien: ok=%v err=%v", r.ok, err)
 	}
 }
@@ -237,7 +237,7 @@ func TestResyncCopiaMudaNoEspera12s(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	ini := time.Now()
-	_, err := m.resyncCopia(ctx, id, snap, 0)
+	_, err := m.resyncCopia(ctx, id, snap, 0, nil)
 	if err == nil {
 		t.Fatal("una copia muda se dio por buena")
 	}
@@ -255,7 +255,7 @@ func TestResyncCopiaSinAgenteSeEntrega(t *testing.T) {
 		"x": {ID: "x", Name: "x", Image: "sin-agente", Forwards: map[string]string{"8080": dirSinNadie}},
 	}}
 	capturarLog(t)
-	if _, err := m.resyncCopia(context.Background(), "x", &api.Snapshot{Name: "d", CreatedAt: time.Now()}, 0); err != nil {
+	if _, err := m.resyncCopia(context.Background(), "x", &api.Snapshot{Name: "d", CreatedAt: time.Now()}, 0, nil); err != nil {
 		t.Fatalf("sin agente: %v", err)
 	}
 }
@@ -325,7 +325,7 @@ func TestResyncOnceConTraza(t *testing.T) {
 	defer srv.Close()
 	for _, v := range []string{"", "1"} {
 		t.Setenv("KLING_RESYNC_TRACE", v)
-		if _, err := resyncOnce(context.Background(), srv.URL, "restore"); err != nil {
+		if _, err := resyncOnce(context.Background(), srv.URL, "restore", nil); err != nil {
 			t.Fatalf("traza=%q: %v", v, err)
 		}
 	}
@@ -353,7 +353,7 @@ func TestResyncOnceReparteElTiempo(t *testing.T) {
 	defer log.SetOutput(os.Stderr)
 
 	n0, g0, w0 := tel.resyncN.Load(), tel.resyncGuestUS.Load(), tel.resyncWakeUS.Load()
-	res, err := resyncOnce(context.Background(), srv.URL, "restore")
+	res, err := resyncOnce(context.Background(), srv.URL, "restore", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -381,7 +381,7 @@ func TestResyncOnceAgenteAnteriorSinCampos(t *testing.T) {
 	}))
 	defer srv.Close()
 	n0 := tel.resyncN.Load()
-	res, err := resyncOnce(context.Background(), srv.URL, "restore")
+	res, err := resyncOnce(context.Background(), srv.URL, "restore", nil)
 	if err != nil || res.SkewMS != 3 {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}

@@ -94,10 +94,14 @@ type Agent struct {
 	// tardio: kling.imgsnap=1 y este agente puede cumplirlo
 	// (arranque_tardio.go). preparado se cierra cuando FinishBoot acaba lo
 	// que no es de la máquina; arrancado, con POST /machine/start. inicioUna
-	// hace que ese arranque sea uno solo, y que Close lo impida.
+	// hace que ese arranque sea uno solo, y que Close lo impida; enCamino es
+	// el que tomarArranque aceptó y aún no acabó.
 	tardio    bool
 	preparado chan struct{}
 	inicioUna sync.Once
+	enCamino  sync.WaitGroup
+	// tokenInicio es el GuestStart.Token del que aceptó tomarArranque.
+	tokenInicio string
 }
 
 // Caps son las capacidades que anuncia /healthz: las rutas que Register sirve
@@ -321,7 +325,11 @@ func (a *Agent) Register(mux *http.ServeMux) {
 	ruta("/dns", trasResync(DNSHandler))
 	// /resync la llama el daemon tras cada restauración: reloj y CSPRNG propios
 	// en cada instancia de un mismo snapshot (ver resync.go).
-	mux.HandleFunc(api.GuestResyncPath, soloHostResync(ResyncHandler()))
+	var tomar func(*api.GuestStart) (func(), bool)
+	if a.tardio {
+		tomar = a.tomarArranque
+	}
+	mux.HandleFunc(api.GuestResyncPath, soloHostResync(resyncHandler(tomar)))
 	// /ready y /hooks: la sonda y los ganchos que declara la imagen. Sin
 	// kling.exec: ejecutan lo que la imagen trae, nunca lo que pida quien llama.
 	ruta(api.GuestReadyPath, a.enArranque(ReadyHandler()))
@@ -451,6 +459,7 @@ func (a *Agent) Close() {
 	// si no, lanzaría el servicio después de pararlo, sin volúmenes.
 	a.finUna.Do(func() {})
 	a.inicioUna.Do(func() {})
+	a.enCamino.Wait()
 	// El servicio primero: es quien escribe en los volúmenes.
 	StopService()
 	shareState.Close()

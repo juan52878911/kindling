@@ -420,7 +420,7 @@ func (m *Manager) runDesdeImagen(ctx context.Context, req api.RunRequest, c clav
 
 // entregarMaquina es el POST /machine/start de una copia: su entorno y su
 // comando. Un fallo es un fallo de la copia (sin él el servicio no arranca).
-func (m *Manager) entregarMaquina(ctx context.Context, id string, ai *arranqueImagen) error {
+func (m *Manager) entregarMaquina(ctx context.Context, id string, arranque *api.GuestStart) error {
 	m.mu.RLock()
 	mc := m.byID[id]
 	var addr string
@@ -431,7 +431,7 @@ func (m *Manager) entregarMaquina(ctx context.Context, id string, ai *arranqueIm
 	if addr == "" {
 		return errors.New("the machine has no address to reach its guest agent")
 	}
-	b, err := json.Marshal(api.GuestStart{Env: ai.env, Cmd: ai.comando})
+	b, err := json.Marshal(arranque)
 	if err != nil {
 		return err
 	}

@@ -42,6 +42,10 @@ const GuestStartMaxBody = 2*MaxMachineEnvBytes + 64<<10
 type GuestStart struct {
 	Env map[string]string `json:"env,omitempty"`
 	Cmd *MachineCmd       `json:"cmd,omitempty"`
+	// Token identifica este arranque dentro de GuestResync.Start: si la
+	// respuesta se pierde y el host repite la petición, el agente reconoce el
+	// que ya aceptó y no lanza el servicio otra vez.
+	Token string `json:"token,omitempty"`
 }
 
 // FreePageOrderBootParam (kling.freeorder=N): el tamaño, 2^N páginas, de los

@@ -54,7 +54,7 @@ func TestClientesInvitadoNoSiguenRedirecciones(t *testing.T) {
 // el cuerpo de resync no tiene GetBody, pero el 303 se sigue como GET.
 func TestResyncNoSigueRedirecciones(t *testing.T) {
 	a, recibidas := invitadoQueRedirige(t, http.StatusSeeOther)
-	if _, err := resyncOnce(context.Background(), a.URL, "restore"); err == nil {
+	if _, err := resyncOnce(context.Background(), a.URL, "restore", nil); err == nil {
 		t.Fatal("un 303 del agente dio el resync por bueno")
 	}
 	if n := recibidas.Load(); n != 0 {

@@ -145,16 +145,10 @@ func (a *Agent) handleStart(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	env, err := validarEntornoTardio(req.Env)
+	env, err := validarArranque(&req)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
-	}
-	if req.Cmd != nil {
-		if err := api.CheckMachineCmd(*req.Cmd); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
 	}
 	// Hasta que FinishBoot haya puesto lo suyo (la ruta a MMDS): el host no
 	// llama antes de ver /healthz, pero un cliente con prisa no debe colarse.
@@ -174,6 +168,50 @@ func (a *Agent) handleStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// tomarArranque es handleStart para un GuestStart que viene en el resync:
+// aceptado dice si el agente se lo queda, y arrancar, si no es nil, cómo
+// lanzarlo (hay que hacerlo: Close lo espera). No se acepta si no vale, si el
+// agente aún arranca o si la máquina ya se arrancó, salvo que sea el mismo que
+// ya aceptó: entonces no hay nada más que hacer.
+func (a *Agent) tomarArranque(req *api.GuestStart) (arrancar func(), aceptado bool) {
+	env, err := validarArranque(req)
+	if err != nil {
+		return nil, false
+	}
+	select {
+	case <-a.preparado:
+	default:
+		return nil, false
+	}
+	// Con resyncMu tomado: dos resync no llegan aquí a la vez.
+	if req.Token != "" && req.Token == a.tokenInicio {
+		return nil, true
+	}
+	a.inicioUna.Do(func() {
+		a.tokenInicio = req.Token
+		a.enCamino.Add(1)
+		arrancar = func() {
+			defer a.enCamino.Done()
+			a.iniciarTardio(env, req.Cmd)
+		}
+	})
+	return arrancar, arrancar != nil
+}
+
+// validarArranque valida un GuestStart y devuelve su entorno normalizado.
+func validarArranque(req *api.GuestStart) (map[string]string, error) {
+	env, err := validarEntornoTardio(req.Env)
+	if err != nil {
+		return nil, err
+	}
+	if req.Cmd != nil {
+		if err := api.CheckMachineCmd(*req.Cmd); err != nil {
+			return nil, err
+		}
+	}
+	return env, nil
 }
 
 // validarEntornoTardio pasa el entorno por las mismas reglas que el daemon

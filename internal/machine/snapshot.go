@@ -2182,32 +2182,41 @@ func (m *Manager) runFromUna(ctx context.Context, req api.RunRequest, ai *arranq
 	// Si el agente debía contestar y no lo hace, la copia no se entrega
 	// (resyncCopia): se quedaría con el reloj y el CSPRNG del dorado.
 	//
-	// Un snapshot por imagen habla dos veces con el agente (resync y start):
-	// por la misma conexión, que se cierra al acabar (clienteDeOperacion).
+	// En un snapshot por imagen el resync lleva también lo de ESTA máquina y
+	// el agente lanza el servicio al acabarlo. Si no pudo ser (un agente
+	// anterior, un entorno que no cabe) va en otra petición, por la misma
+	// conexión, que se cierra al acabar (clienteDeOperacion).
 	ctxAgente := ctx
+	var arranque *api.GuestStart
 	if ai != nil {
+		arranque = &api.GuestStart{Env: ai.env, Cmd: ai.comando, Token: id}
 		var cerrar func()
 		ctxAgente, cerrar = clienteDeOperacion(ctx)
 		defer cerrar()
 	}
-	resync, err := m.resyncCopia(ctxAgente, id, snap, pid)
+	resync, err := m.resyncCopia(ctxAgente, id, snap, pid, arranque)
 	if err != nil {
-		// El diagnóstico (otra goroutine) necesita el VMM vivo.
-		esperarDiagnostico(resync.diag)
+		// El diagnóstico (otra goroutine) necesita el VMM vivo. Si el resync
+		// llevaba el arranque no se le espera: el servicio podría estar
+		// corriendo ya, y otra copia lo va a lanzar.
+		if arranque == nil {
+			esperarDiagnostico(resync.diag)
+		}
 		log.Printf("%s: discarding the copy %s of snapshot %s (%v)", mc.Name, shortID(id), req.From, err)
 		return m.descartarCopia(id, soltarCiclo, abortar, fmt.Errorf("snapshot %s: %w", req.From, err))
 	}
 	fases.marca(fcResync)
-	// Un snapshot por imagen: ya resincronizada, lo de ESTA máquina, y el
-	// agente lanza el servicio. Sin resync no: sus procesos nacerían con el
-	// CSPRNG de la plantilla.
+	// Sin resync no se lanza el servicio: sus procesos nacerían con el CSPRNG
+	// de la plantilla.
 	if ai != nil {
 		if !resync.ok {
 			return m.descartarCopia(id, soltarCiclo, abortar,
 				fmt.Errorf("image snapshot %s: the guest agent did not resync after the restore", req.From))
 		}
-		if err := m.entregarMaquina(ctxAgente, id, ai); err != nil {
-			return abortar(fmt.Errorf("image snapshot %s: %w", req.From, err))
+		if !resync.arrancada {
+			if err := m.entregarMaquina(ctxAgente, id, arranque); err != nil {
+				return abortar(fmt.Errorf("image snapshot %s: %w", req.From, err))
+			}
 		}
 		fases.marca(fcStart)
 	}

@@ -1,6 +1,7 @@
 package guest
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io/fs"
@@ -93,6 +94,79 @@ func TestArranqueTardioElEntornoLlegaDespues(t *testing.T) {
 	}
 }
 
+// El arranque que viene dentro del resync: el agente contesta started y lanza
+// el servicio después, con las rutas esperando hasta entonces. Lo que no vale
+// se contesta sin started y no gasta el único arranque.
+func TestArranqueTardioEnElResync(t *testing.T) {
+	falsos(t, nil, nil)
+	a, mux := agenteTardio(t)
+	resync := func(restore string, start *api.GuestStart) api.GuestResyncResult {
+		t.Helper()
+		b, err := json.Marshal(api.GuestResync{UnixNano: time.Now().UnixNano(), Entropy: make([]byte, api.GuestResyncEntropy),
+			Restore: restore, Start: start})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rr := pedir(mux, "POST", api.GuestResyncPath, string(b), nil)
+		var res api.GuestResyncResult
+		if err := json.Unmarshal(rr.Body.Bytes(), &res); rr.Code != 200 || err != nil {
+			t.Fatalf("resync: %d %s (%v)", rr.Code, rr.Body, err)
+		}
+		return res
+	}
+	bueno := &api.GuestStart{Env: map[string]string{"SECRETO": "s3cr3t"}}
+	if resync(api.ResyncInstance, bueno).Started {
+		t.Fatal("aceptó el arranque sin haber acabado FinishBoot")
+	}
+	close(a.preparado)
+	if resync(api.ResyncInstance, nil).Started || resync(api.ResyncThaw, bueno).Started ||
+		resync(api.ResyncInstance, &api.GuestStart{Env: map[string]string{"1MAL": "x"}}).Started {
+		t.Fatal("started en un resync que no arranca nada")
+	}
+	if !resync(api.ResyncInstance, bueno).Started {
+		t.Fatal("no aceptó el arranque")
+	}
+	select {
+	case <-a.arrancado:
+	case <-time.After(5 * time.Second):
+		t.Fatal("aceptó el arranque y no lo hizo")
+	}
+	if !slices.Contains(a.Entorno(), "SECRETO=s3cr3t") {
+		t.Fatalf("entorno tras el resync: %v", a.Entorno())
+	}
+	// Una máquina ya arrancada en el volcado no vale: el host lo sabe por el 409.
+	if resync(api.ResyncInstance, bueno).Started {
+		t.Fatal("arrancó dos veces")
+	}
+	if rr := pedir(mux, "POST", api.GuestStartPath, "{}", nil); rr.Code != http.StatusConflict {
+		t.Fatalf("start de una ya arrancada: %d, quería 409", rr.Code)
+	}
+}
+
+// Close espera al arranque que el resync ya aceptó: si no, el servicio
+// nacería después de pararlo, sin volúmenes.
+func TestCloseEsperaAlArranqueAceptado(t *testing.T) {
+	a, _ := agenteTardio(t)
+	close(a.preparado)
+	arrancar, _ := a.tomarArranque(&api.GuestStart{})
+	if arrancar == nil {
+		t.Fatal("no aceptó el arranque")
+	}
+	cerrado := make(chan struct{})
+	go func() { defer close(cerrado); a.Close() }()
+	select {
+	case <-cerrado:
+		t.Fatal("Close no esperó")
+	case <-time.After(50 * time.Millisecond):
+	}
+	arrancar()
+	select {
+	case <-cerrado:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close no acabó tras el arranque")
+	}
+}
+
 // Un cuerpo que no vale no gasta el único start.
 func TestArranqueTardioRechazaYSigueEsperando(t *testing.T) {
 	a, mux := agenteTardio(t)
@@ -174,5 +248,45 @@ func TestMotivoSinTardio(t *testing.T) {
 		if m := motivoSinTardio(); (m == "") != c.vale {
 			t.Errorf("%s: motivo %q, quería apta=%v", c.nombre, m, c.vale)
 		}
+	}
+}
+
+// Si la respuesta se pierde, el host repite el resync: el agente contesta que
+// sí al arranque que ya aceptó, no lo lanza otra vez y no limpia como si lo
+// que corre viniera del dorado.
+func TestArranqueRepetidoEnElResync(t *testing.T) {
+	var segundos []string
+	antes := hacerSegundoTiempo
+	hacerSegundoTiempo = func(restore string, _ uint64) { segundos = append(segundos, restore) }
+	t.Cleanup(func() { segundosVivos.Wait(); hacerSegundoTiempo = antes })
+	falsos(t, nil, nil)
+	a, _ := agenteTardio(t)
+	close(a.preparado)
+	resync := func(ctx context.Context, token string) (res api.GuestResyncResult) {
+		t.Helper()
+		b, _ := json.Marshal(api.GuestResync{UnixNano: time.Now().UnixNano(), Entropy: make([]byte, api.GuestResyncEntropy),
+			Restore: api.ResyncInstance, Start: &api.GuestStart{Token: token}})
+		rr := httptest.NewRecorder()
+		resyncHandler(a.tomarArranque)(rr, httptest.NewRequest("POST", api.GuestResyncPath, bytes.NewReader(b)).WithContext(ctx))
+		if err := json.Unmarshal(rr.Body.Bytes(), &res); err != nil {
+			t.Fatalf("resync: %d %s", rr.Code, rr.Body)
+		}
+		return res
+	}
+	ido, irse := context.WithCancel(context.Background())
+	irse()
+	if resync(ido, "m1").Started {
+		t.Fatal("aceptó el arranque de un host que ya no espera")
+	}
+	if !resync(context.Background(), "m1").Started || !resync(context.Background(), "m1").Started {
+		t.Fatal("no aceptó el arranque, o no reconoció el repetido")
+	}
+	if resync(context.Background(), "m2").Started {
+		t.Fatal("aceptó el arranque de otra máquina")
+	}
+	resyncMu.Lock() // el último segundo tiempo ya acabó
+	defer resyncMu.Unlock()
+	if quiere := []string{api.ResyncInstance, api.ResyncInstance, api.ResyncThaw, api.ResyncInstance}; !slices.Equal(segundos, quiere) {
+		t.Fatalf("segundos tiempos %v, quería %v", segundos, quiere)
 	}
 }

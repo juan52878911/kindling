@@ -146,7 +146,7 @@ func TestResyncArranque(t *testing.T) {
 
 // El cuerpo de /resync anuncia su longitud y toma la hora al leerse.
 func TestCuerpoResyncHoraAlLeer(t *testing.T) {
-	c, err := nuevoCuerpoResync(make([]byte, api.GuestResyncEntropy), guest.ResyncBoot)
+	c, err := nuevoCuerpoResync(api.GuestResync{Entropy: make([]byte, api.GuestResyncEntropy), Restore: guest.ResyncBoot})
 	if err != nil {
 		t.Fatal(err)
 	}
