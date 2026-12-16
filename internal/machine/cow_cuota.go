@@ -34,7 +34,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -576,32 +575,8 @@ func (a *almacenCoW) activarCuotaSegunFS() {
 			}
 			return "qgroup"
 		}
-		a.crearDir = func(d string) error {
-			if _, err := os.Lstat(d); err == nil {
-				return fs.ErrExist
-			}
-			bin := buscarE2fs("btrfs")
-			if bin == "" {
-				return errors.New("btrfs not found")
-			}
-			if err := ejecutar(bin, "subvolume", "create", d); err != nil {
-				return err
-			}
-			return os.Chmod(d, 0o700)
-		}
-		a.limitar = func(d, _ string, bytes int64) error {
-			bin := buscarE2fs("btrfs")
-			if bin == "" {
-				return errors.New("btrfs not found")
-			}
-			return ejecutar(bin, "qgroup", "limit", strconv.FormatInt(bytes, 10), d)
-		}
-		a.quitarDir = func(d string) error {
-			bin := buscarE2fs("btrfs")
-			if bin == "" {
-				return errors.New("btrfs not found")
-			}
-			return ejecutar(bin, "subvolume", "delete", d)
-		}
+		a.crearDir = crearSubvolumen
+		a.limitar = func(d, _ string, bytes int64) error { return limitarSubvolumen(d, bytes) }
+		a.quitarDir = borrarSubvolumen
 	}
 }
