@@ -400,9 +400,15 @@ func TestSnapshotImagenGestion(t *testing.T) {
 	if l := m.SnapshotsImagen(); len(l) != 1 || l[0].Name != viejo {
 		t.Fatalf("tras el barrido: %+v (solo debía quedar el que tiene copia)", l)
 	}
-	// image rm se niega mientras la copia viva lo use; sin ella, se lo lleva.
-	if err := m.borrarSnapshotsImagenDe("img"); err == nil {
-		t.Fatal("borró un snapshot por imagen con una copia viva")
+	// image rm se niega mientras lo use una copia, también congelada: su
+	// volcado diferencial sale de él. Sin ella, se lo lleva.
+	for _, st := range []api.State{api.StateRunning, api.StatePaused, api.StateWarm} {
+		m.mu.Lock()
+		mc.State = st
+		m.mu.Unlock()
+		if err := m.borrarSnapshotsImagenDe("img"); err == nil {
+			t.Fatalf("borró un snapshot por imagen con una copia %s", st)
+		}
 	}
 	m.mu.Lock()
 	mc.State = api.StateStopped
