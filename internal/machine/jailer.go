@@ -332,6 +332,13 @@ func (m *Manager) jailerArgv(id string, netnsPath string) ([]string, error) {
 // (que solo toca su binario, /dev y /run) y acaba antes de volver; si falla, el
 // VMM recién lanzado se mata.
 func (m *Manager) spawnJailed(id string, n *knet.Net, cg *os.File, poblar func() error) (int, string, bool, error) {
+	if v := m.tomarVMMEspera(id, n); v != nil {
+		if err := poblar(); err != nil {
+			_ = syscall.Kill(v.pid, syscall.SIGKILL)
+			return 0, "", false, err
+		}
+		return v.pid, v.sock, v.enCg && cg != nil, nil
+	}
 	// jailer canonicaliza --chroot-base-dir antes de nada, así que tiene que
 	// existir. Si no se crea aquí, el primero en crearlo era el propio jailer
 	// (al hacer firecracker/<id>), y el segundo de dos arranques a la vez en

@@ -62,6 +62,7 @@ func (m *Manager) fondoDeRed() *knet.Fondo {
 // cerrarFondoRed destruye las ranuras en espera y para la recogida: sin esto
 // cada parada del daemon dejaba hasta 16 netns kl-*.
 func (m *Manager) cerrarFondoRed() {
+	m.cerrarVMMEspera()
 	if f := m.fondoActivo(); f != nil {
 		f.Cerrar()
 	}
@@ -111,6 +112,7 @@ func (m *Manager) montarRanura() (*knet.Ranura, error) {
 }
 
 func (m *Manager) destruirRanura(r *knet.Ranura) {
+	m.descartarVMMEspera(r.ID) // vive en el netns que se borra
 	r.Net.DestruirRanura()
 	m.olvidarRedPropia(r.Net.NS)
 }
@@ -144,8 +146,10 @@ func (m *Manager) ranuraEntregar(id string) *knet.Net {
 
 // ranuraDescartar destruye la ranura tomada para id si nadie la entregó
 // (asignarRed): una alta que falla antes de la red no la deja esperando al
-// plazo de Recoger. Tras la entrega, o si id no es de una ranura, no hace nada.
+// plazo de Recoger. Tras la entrega, o si id no es de una ranura, solo quita el
+// VMM en espera que la alta no llegó a usar.
 func (m *Manager) ranuraDescartar(id string) {
+	m.descartarVMMEspera(id)
 	if f := m.fondoActivo(); f != nil {
 		f.Descartar(id)
 	}

@@ -419,6 +419,8 @@ type Manager struct {
 	creando sync.Map // id → origen (dueño o snapshot)
 	// fondoRed son las ranuras de red en espera de este daemon (ranuras_red.go).
 	fondoRed fondoRed
+	// vmmEspera es el VMM ya lanzado para la próxima alta (vmm_espera.go).
+	vmmEspera vmmsEspera
 	// relojes son los resync de reloj pendientes (reloj_pendiente.go).
 	relojes relojesPendientes
 	// globoEnReposo: las máquinas cuyo globo está en el intervalo de reposo
@@ -743,6 +745,8 @@ func NewManager(root, fcBin, runAs string, bus *events.Bus) (*Manager, error) {
 	m.iniciarBroker()
 	m.reconcile()
 	m.recuperarTumbas()
+	// Tras cargar el estado y readoptar: antes, ningún jail parece de nadie.
+	m.barrerJails()
 	// Tras readoptar: un volumen solo es del VMM si alguna máquina viva lo
 	// tiene en escritura; lo demás (los de un daemon que murió con escritores,
 	// los de versiones en que eran siempre del VMM) vuelve a root.
@@ -1966,6 +1970,9 @@ func (m *Manager) idLibre(generar func() string) string {
 func (m *Manager) Run(ctx context.Context, req api.RunRequest) (*api.Machine, error) {
 	mc, err := m.run(ctx, req)
 	tel.fin(OpRun, err)
+	if err == nil {
+		m.reponerVMMEspera() // para la próxima
+	}
 	if err != nil || !req.WaitReady {
 		return mc, err
 	}

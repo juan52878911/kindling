@@ -537,6 +537,10 @@ type almacenCoW struct {
 	// instancia de una máquina que no está viva es un residuo y se reemplaza.
 	viva func(id string) bool
 
+	// adelantadas: los directorios hechos por adelantarInstancia que aún no
+	// tienen overlay, con la cuota que había al hacerlos.
+	adelantadas map[string]string
+
 	montado  bool
 	errFatal error // la preparación falló: no se reintenta hasta reiniciar
 	errFS    error // no hay sistema de ficheros para crear el almacén (fsDelAlmacen)
@@ -605,6 +609,26 @@ func (a *almacenCoW) mkdirInstancia(d string) error {
 		return a.crearDir(d)
 	}
 	return os.Mkdir(d, 0o700)
+}
+
+// adelantarInstancia crea el directorio de una instancia antes de que haya
+// nada que clonar en él: el bind de un jail lo necesita al lanzar el VMM
+// (vmm_espera.go). clonarInstancia lo usa tal cual.
+func (a *almacenCoW) adelantarInstancia(id string) (os.FileInfo, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.montado {
+		return nil, errAlmacenNoDisponible
+	}
+	d := a.dirInstancia(id)
+	if err := a.mkdirInstancia(d); err != nil {
+		return nil, err
+	}
+	if a.adelantadas == nil {
+		a.adelantadas = map[string]string{}
+	}
+	a.adelantadas[id] = a.cuota
+	return os.Stat(d)
 }
 
 // rmdirInstancia borra el directorio de una instancia, sea un directorio o un
@@ -1104,12 +1128,17 @@ func (a *almacenCoW) clonarInstancia(ctx context.Context, snap, src, id string, 
 	base, err := a.base(ctx, snap, src)
 	// Los hooks y la cuota solo cambian con a.mu (reconfigurar): se leen aquí.
 	clonar, limitar, cuota, priv := a.clonar, a.limitar, a.cuota, a.priv
+	conCuota, hay := a.adelantadas[id]
+	adelantada := hay && conCuota == cuota
+	delete(a.adelantadas, id)
 	a.mu.Unlock()
 	if err != nil {
 		return "", err
 	}
 	d := a.dirInstancia(id)
-	if err := a.mkdirInstancia(d); err != nil {
+	if adelantada {
+		// Ya está hecho, vacío y con la misma clase de cuota.
+	} else if err := a.mkdirInstancia(d); err != nil {
 		if !errors.Is(err, os.ErrExist) || a.viva == nil || a.viva(id) {
 			return "", err
 		}
@@ -1203,6 +1232,7 @@ func (a *almacenCoW) borrarInstancia(id string) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	delete(a.adelantadas, id)
 	if !a.montado {
 		return // nunca se borra en el directorio de montaje vacío de la raíz
 	}
