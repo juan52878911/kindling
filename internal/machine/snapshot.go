@@ -528,9 +528,14 @@ func (m *Manager) commit(ctx context.Context, ref, name string, replace bool, co
 	// ser "desde el dorado" (diff_volcado.go). Se olvida ANTES de pedirlo, y
 	// no solo si el commit sale bien: falle lo que falle a partir de aquí, la
 	// plantilla se reanuda con el mapa ya reiniciado.
-	capas := m.memoriaEnDisco(mc)
+	previa := m.memoriaEnDisco(mc)
+	conSeguimiento := previa != nil
+	if conSeguimiento {
+		defer previa.cerrar()
+	}
 	var vivos []tramo
 	m.olvidarDiffBase(mc.ID)
+	m.memoriaCargada.Delete(mc.ID)
 	// En macOS el VMM, confinado, no escribe en snapshots/: vuelca en el
 	// directorio de su máquina y el daemon lo clona a su sitio
 	// (publicar_volcado.go).
@@ -541,15 +546,15 @@ func (m *Manager) commit(ctx context.Context, ref, name string, replace bool, co
 		quitarVolcadoTemporal(mdir)
 		defer quitarVolcadoTemporal(mdir)
 	}
-	if capas != nil {
+	if previa != nil {
 		if err := lento.SnapshotDiff(ctx, volSnap, volMem); err != nil {
 			log.Printf("commit %s: couldn't dump only what changed, dumping all its memory: %v", mc.Name, err)
-			capas = nil
+			previa = nil
 		} else {
-			vivos = ramDeSuFichero(mc.PID)
+			vivos = previa.vivos(mc.PID)
 		}
 	}
-	if capas == nil {
+	if previa == nil {
 		if err := volcarEntera(ctx, lento, mc.PID, volSnap, volMem); err != nil {
 			return nil, err
 		}
@@ -594,8 +599,12 @@ func (m *Manager) commit(ctx context.Context, ref, name string, replace bool, co
 	// cliente que se desconecte aquí tiraba un dorado entero por un perforado
 	// cortado.
 	//
-	if capas != nil {
-		if err := armarMemoria(limpio, capas, vivos, memPath); err != nil {
+	if previa != nil {
+		diff := filepath.Join(filepath.Dir(memPath), memDiff)
+		if err := os.Rename(memPath, diff); err != nil {
+			return nil, err
+		}
+		if err := armarMemoria(limpio, previa, vivos, diff, memPath); err != nil {
 			return nil, fmt.Errorf("putting the memory together: %w", err)
 		}
 		t.marca("assemble")
@@ -771,6 +780,9 @@ func (m *Manager) commit(ctx context.Context, ref, name string, replace bool, co
 	// pudo dejar cacheado con el mismo nombre (M-08, M-12).
 	m.invalidateSnapCache(name)
 	hecho = true
+	if conSeguimiento && !deFork {
+		m.apuntarMemoriaCargada(mc.ID, mc.PID, memPath, false)
+	}
 	// Los digests se acaban de calcular sobre estos mismos ficheros: la
 	// primera restauración no tiene que volver a leerlos (1,4 s medidos en la
 	// de un fork). Tras reiniciar el daemon se verifican otra vez, como

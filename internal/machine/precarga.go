@@ -98,18 +98,14 @@ var precargasEnCurso atomic.Int32
 
 // precargarEnFondo lanza precargar de path en segundo plano si hay turno
 // (precargasMax), y dice si lo lanzó. La precarga para cuando ctx se cancela:
-// quien la lanza lo cancela si el thaw aborta. Antes de path entero van sus
-// tramos con datos en cada uno de antes.
-func precargarEnFondo(ctx context.Context, path string, antes ...string) bool {
+// quien la lanza lo cancela si el thaw aborta.
+func precargarEnFondo(ctx context.Context, path string) bool {
 	if precargasEnCurso.Add(1) > precargasMax {
 		precargasEnCurso.Add(-1)
 		return false
 	}
 	go func() {
 		defer precargasEnCurso.Add(-1)
-		for _, mapa := range antes {
-			precargarComo(ctx, path, mapa)
-		}
 		precargar(ctx, path)
 	}()
 	return true

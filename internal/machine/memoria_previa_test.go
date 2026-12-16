@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/juan52878911/kindling/internal/events"
 )
 
 // Las capas se aplican de abajo arriba, una página que el invitado puso a cero
@@ -28,7 +30,23 @@ func TestArmarMemoria(t *testing.T) {
 	if err := os.Chmod(mem, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := armarMemoria(context.Background(), []string{base, acum}, []tramo{{0, 4 * int64(pagina)}}, mem); err != nil {
+	armar := func(vivos []tramo, capas ...string) error {
+		previa := &memoriaPrevia{}
+		defer previa.cerrar()
+		for _, c := range capas {
+			f, err := os.Open(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			previa.capas = append(previa.capas, f)
+		}
+		diff := filepath.Join(dir, memDiff)
+		if err := os.Rename(mem, diff); err != nil {
+			t.Fatal(err)
+		}
+		return armarMemoria(context.Background(), previa, vivos, diff, mem)
+	}
+	if err := armar(todoElFichero, base, acum); err != nil {
 		t.Fatal(err)
 	}
 	for i, q := range [][]byte{A, E, cero, B} {
@@ -53,7 +71,7 @@ func TestArmarMemoria(t *testing.T) {
 		t.Fatal(err)
 	}
 	escribirPaginas(t, mem, nil, nil, nil, nil)
-	if err := armarMemoria(context.Background(), []string{base}, []tramo{{0, pagina}, {2 * pagina, 1 << 40}}, mem); err != nil {
+	if err := armar([]tramo{{0, pagina}, {2 * pagina, 1 << 40}}, base); err != nil {
 		t.Fatal(err)
 	}
 	for i, q := range [][]byte{A, cero, C, cero} {
@@ -62,13 +80,15 @@ func TestArmarMemoria(t *testing.T) {
 		}
 	}
 
-	// Sin la base no hay nada que armar, y no queda el diferencial suelto.
-	escribirPaginas(t, mem, A)
-	if err := armarMemoria(context.Background(), []string{filepath.Join(dir, "no")}, nil, mem); err == nil {
-		t.Error("sin base tenía que fallar")
+	// Si no se puede acabar, no queda nada a medias.
+	escribirPaginas(t, filepath.Join(dir, memDiff), A)
+	ctx, cancelar := context.WithCancel(context.Background())
+	cancelar()
+	if err := armarMemoria(ctx, &memoriaPrevia{}, nil, filepath.Join(dir, memDiff), filepath.Join(dir, "nueva")); err == nil {
+		t.Error("cancelada tenía que fallar")
 	}
-	if existe(filepath.Join(dir, memDiff)) {
-		t.Error("el diferencial quedó tras el fallo")
+	if existe(filepath.Join(dir, memDiff)) || existe(filepath.Join(dir, "nueva")) {
+		t.Error("quedaron restos tras el fallo")
 	}
 }
 
@@ -129,5 +149,96 @@ func TestCommitDeUnaCopia(t *testing.T) {
 		if vivaDe(t, m, id).DiffBase != "" {
 			t.Errorf("falla=%v: el mapa de sucias empezó de cero y la copia sigue con base", falla)
 		}
+	}
+}
+
+// El freeze de una máquina que despertó de su propio volcado: vuelca lo
+// escrito y deja un mem.file completo, sin base; si el VMM no puede, entero.
+func TestFreezeDesdeSuPropioVolcado(t *testing.T) {
+	if !congelarEnDiff() {
+		t.Skip("en esta plataforma no hay volcados en diferencial")
+	}
+	A, B, C, D := paginaDe('A'), paginaDe('B'), paginaDe('C'), paginaDe('D')
+	for _, caso := range []string{"diferencial", "falla", "otro VMM", "otro fichero"} {
+		t.Run(caso, func(t *testing.T) {
+			m := newTestManager(t)
+			m.bus = events.New()
+			t.Setenv("KLING_MIN_FREE_DISK_MIB", "0")
+			id := newID()
+			dir := m.dir(id)
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if !huecosFiables(dir) {
+				t.Skip("el sistema de ficheros no distingue huecos")
+			}
+			mem := filepath.Join(dir, "mem.file")
+			escribirPaginas(t, mem, A, B, C)
+			falso := nuevoFcFalso(t)
+			mc := m.addForTest(id)
+			m.mu.Lock()
+			mc.MemMiB = 1
+			m.socket[id] = falso.Sock
+			pid := mc.PID
+			m.mu.Unlock()
+			m.apuntarMemoriaCargada(id, pid, mem, true)
+			quiere := "Diff"
+			switch caso {
+			case "falla":
+				quiere = "Diff Full"
+				falso.fallar(http.MethodPut, "/snapshot/create", http.StatusBadRequest, "no diff")
+			case "otro VMM":
+				quiere = "Full"
+				m.apuntarMemoriaCargada(id, pid+1, mem, true)
+			case "otro fichero":
+				quiere = "Full"
+				if err := os.Rename(mem, mem+".viejo"); err != nil {
+					t.Fatal(err)
+				}
+				escribirPaginas(t, mem, D, D, D)
+			}
+			falso.enGancho(func(metodo, ruta string) {
+				if metodo != http.MethodPut || ruta != "/snapshot/create" {
+					return
+				}
+				ll := falso.llamadasA(metodo, ruta)
+				if caso == "falla" && len(ll) == 1 {
+					falso.dejarDeFallar(metodo, ruta)
+					return
+				}
+				_ = os.WriteFile(filepath.Join(dir, "snap.file"), []byte("snap"), 0o644)
+				nombre := "mem.file"
+				if quiere != "Full" {
+					nombre = memDiff
+				}
+				if quiere == "Diff" {
+					escribirPaginas(t, filepath.Join(dir, nombre), nil, D, nil)
+				} else {
+					escribirPaginas(t, filepath.Join(dir, nombre), A, D, C)
+				}
+			})
+			if _, err := m.Freeze(context.Background(), id); err != nil {
+				t.Fatal(err)
+			}
+			if got := tiposDeVolcado(falso); got != quiere {
+				t.Errorf("volcados %q, quería %q", got, quiere)
+			}
+			for i, q := range [][]byte{A, D, C} {
+				if !bytes.Equal(leerPaginas(t, mem, 3)[i], q) {
+					t.Errorf("página %d del volcado mal", i)
+				}
+			}
+			if leerSello(dir).DiffBase != "" || vivaDe(t, m, id).DiffBase != "" {
+				t.Error("el volcado es completo: no lleva base")
+			}
+			for _, resto := range []string{memDiff, memFull} {
+				if existe(filepath.Join(dir, resto)) {
+					t.Errorf("quedó %s", resto)
+				}
+			}
+			if _, ok := m.memoriaCargada.Load(id); ok {
+				t.Error("el mapa de sucias empezó de cero y sigue apuntado el volcado de antes")
+			}
+		})
 	}
 }

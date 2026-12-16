@@ -96,15 +96,7 @@ func TestVolcarEntera(t *testing.T) {
 			if err := volcarEntera(context.Background(), fc.New(falso.Sock), 77, "/snap.file", "/mem.file"); err != nil {
 				t.Fatal(err)
 			}
-			var tipos []string
-			for _, ll := range falso.llamadasA(http.MethodPut, "/snapshot/create") {
-				for _, tipo := range []string{"Diff", "Full"} {
-					if strings.Contains(string(ll.Cuerpo), `"`+tipo+`"`) {
-						tipos = append(tipos, tipo)
-					}
-				}
-			}
-			if got := strings.Join(tipos, " "); got != c.quiere {
+			if got := tiposDeVolcado(falso); got != c.quiere {
 				t.Fatalf("volcados %q, quería %q", got, c.quiere)
 			}
 		})
@@ -152,4 +144,17 @@ func TestRAMDeSuFichero(t *testing.T) {
 	if got := ramDeSuFichero(78); !slices.Equal(got, []tramo{{0, M}}) {
 		t.Errorf("sin proceso: %x", got)
 	}
+}
+
+// tiposDeVolcado son los volcados que se le pidieron al VMM, en orden.
+func tiposDeVolcado(falso *fcFalso) string {
+	var tipos []string
+	for _, ll := range falso.llamadasA(http.MethodPut, "/snapshot/create") {
+		for _, tipo := range []string{"Diff", "Full"} {
+			if strings.Contains(string(ll.Cuerpo), `"`+tipo+`"`) {
+				tipos = append(tipos, tipo)
+			}
+		}
+	}
+	return strings.Join(tipos, " ")
 }

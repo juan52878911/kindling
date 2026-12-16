@@ -135,15 +135,16 @@ func mapeosEscribibles(dir string) ([]mapeo, error) {
 // tramo es [ini, fin) de un fichero.
 type tramo struct{ ini, fin int64 }
 
+var todoElFichero = []tramo{{0, math.MaxInt64}}
+
 // ramDeSuFichero da los tramos del fichero de memoria que el VMM pid sigue viendo como RAM del invitado. Los demás los ha devuelto (el
 // globo, el aviso de páginas libres): Firecracker pone ahí memoria anónima y se
 // leen a ceros, digan lo que digan el fichero. Lo que no se sepa seguro sale como
 // que sigue ahí. Con el invitado en pausa.
 func ramDeSuFichero(pid int) []tramo {
-	entera := []tramo{{0, math.MaxInt64}}
 	maps, err := mapeosEscribibles(filepath.Join(procRaiz, strconv.Itoa(pid)))
 	if err != nil || pid <= 0 {
-		return entera
+		return todoElFichero
 	}
 	var out []tramo
 	var pend *mapeo   // el último tramo del fichero visto
@@ -157,7 +158,7 @@ func ramDeSuFichero(pid int) []tramo {
 			continue
 		}
 		if pend != nil && (v.dev != pend.dev || v.ino != pend.ino) {
-			return entera
+			return todoElFichero
 		}
 		t := tramo{v.off, v.off + int64(v.fin-v.ini)}
 		switch {
@@ -165,7 +166,7 @@ func ramDeSuFichero(pid int) []tramo {
 			// Lo de antes del primero no se puede medir desde aquí.
 			t.ini = 0
 		case t.ini < out[len(out)-1].fin:
-			return entera
+			return todoElFichero
 		default:
 			// Devuelto solo si en el proceso hay, en su sitio justo,
 			// memoria anónima.
@@ -178,7 +179,7 @@ func ramDeSuFichero(pid int) []tramo {
 		pend, anon = v, v.fin
 	}
 	if len(out) == 0 {
-		return entera
+		return todoElFichero
 	}
 	// Ni lo de después del último.
 	out[len(out)-1].fin = math.MaxInt64

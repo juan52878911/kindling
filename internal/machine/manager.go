@@ -425,6 +425,10 @@ type Manager struct {
 	// (globo_ritmo.go), id → true.
 	globoEnReposo sync.Map
 
+	// memoriaCargada: el volcado completo desde el que cuenta sus páginas
+	// sucias el VMM de cada máquina (memoria_previa.go).
+	memoriaCargada sync.Map
+
 	// lifecycle serializa las operaciones sobre UNA MISMA máquina. Sin esto, dos
 	// thaw concurrentes rehacen su namespace a la vez y el segundo encuentra el
 	// veth a medio crear: "Cannot find device vh-...".
@@ -3007,6 +3011,14 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 		m.olvidarDiffBase(mc.ID)
 		enDiff = false
 	}
+	// O, si despertó de su propio volcado, uno completo armado con él y lo
+	// escrito desde entonces (memoria_previa.go).
+	var previa *memoriaPrevia
+	if !enDiff {
+		if previa = m.volcadoPrevio(mc); previa != nil {
+			defer previa.cerrar()
+		}
+	}
 	necesario := max(mc.MemMiB, mc.MemMaxMiB)
 	if enDiff {
 		necesario /= 4
@@ -3057,12 +3069,15 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 		// acumulado de diferenciales anteriores (y su enlace al almacén, que
 		// mandaría la RAM entera dentro del almacén) sobra.
 		m.borrarAcumuladoDiff(mc.ID, dir)
+		if previa != nil {
+			memName = memDiff
+		}
 	}
 	snapPath, memPath := filepath.Join(dir, "snap.file"), filepath.Join(dir, memName)
 	if diffAlmacen != "" {
 		memPath = diffAlmacen
 	}
-	if enDiff && diffAlmacen == "" {
+	if memName == memDiff && diffAlmacen == "" {
 		// Un mem.diff viejo (un crash a mitad de otro freeze) no se reutiliza:
 		// Firecracker escribe encima solo las páginas sucias y las demás
 		// serían de entonces.
@@ -3177,10 +3192,23 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	// Con plazo propio (lento): el de 30 s del cliente no alcanza para volcar
 	// varios GiB, y cortarlo no para a Firecracker (F-01, ver plazoVolcado).
 	var verr error
+	var vivos []tramo
 	if enDiff {
 		verr = lento.SnapshotDiff(ctx, snapPath, memPath)
 	} else {
-		verr = volcarEntera(ctx, lento, mc.PID, snapPath, memPath)
+		// Desde aquí el mapa de sucias del VMM ya no cuenta desde ahí.
+		m.memoriaCargada.Delete(mc.ID)
+		if previa != nil {
+			if err := lento.SnapshotDiff(ctx, snapPath, memPath); err != nil {
+				log.Printf("freeze %s: couldn't dump only what changed, dumping all its memory: %v", mc.Name, err)
+				previa = nil
+			} else {
+				vivos = previa.vivos(mc.PID)
+			}
+		}
+		if previa == nil {
+			verr = volcarEntera(ctx, lento, mc.PID, snapPath, memPath)
+		}
 	}
 	if err := verr; err != nil {
 		// Lo que Firecracker llegó a escribir no vale: un mem.file a medias
@@ -3254,6 +3282,27 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 			return nil, err
 		}
 		memPath = filepath.Join(dir, "mem.file")
+	}
+
+	if !enDiff && memName == memDiff {
+		// Al nombre bueno solo cuando está entero. Si no se puede, como con el
+		// diferencial: la máquina sigue, y su siguiente freeze es completo.
+		nueva := memPath
+		var err error
+		if previa != nil {
+			nueva = filepath.Join(dir, memFull)
+			_ = os.Remove(nueva)
+			err = armarMemoria(ctx, previa, vivos, memPath, nueva)
+		}
+		memPath = filepath.Join(dir, "mem.file")
+		if err == nil {
+			err = os.Rename(nueva, memPath)
+		}
+		if err != nil {
+			m.borrarVolcadoParcial(mc.ID, false, dir)
+			reanudar(err)
+			return nil, fmt.Errorf("putting its memory together: %w", err)
+		}
 	}
 
 	// Con el snapshot en disco el proceso sobra: aquí es donde se libera la RAM.
@@ -3347,16 +3396,17 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	// caché es ella: es lo que cargará el VMM, y el diff no lo vuelve a leer
 	// nadie hasta el próximo freeze.
 	traza.paso("huecos")
-	// Esa se lee en segundo plano, con turno (precargarEnFondo): ocupa más
-	// que el diff, y el freeze no tiene por qué esperarla. Primero lo que esta
-	// copia ha escrito alguna vez, que es lo que tocará al despertar.
+	// Ahora, mientras muere el VMM, lo que esta copia ha escrito alguna vez,
+	// que es casi todo lo que tocará al despertar. El resto, en segundo plano
+	// y con turno (precargarEnFondo): ocupa más y el freeze no lo espera.
 	switch {
 	case full != "":
 		dropCache(memPath)
 		if allocatedBytes(full) > cacheTibiaMaxBytes {
 			dropCache(full)
 		} else {
-			precargarEnFondo(context.Background(), full, memPath)
+			precargarComo(context.Background(), full, memPath)
+			precargarEnFondo(context.Background(), full)
 		}
 	case allocatedBytes(memPath) > cacheTibiaMaxBytes:
 		dropCache(memPath)
@@ -4429,9 +4479,10 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 	}
 	intentoCarga = true
 	start := time.Now()
-	// Con seguimiento otra vez si venía en diferencial: el siguiente freeze
-	// vuelca solo lo escrito desde ahora y lo funde con el diff que ya hay.
-	if err := c.ConPlazo(plazoVolcado(max(mc.MemMiB, mc.MemMaxMiB))).LoadSnapshotRepoint(ctx, snapPath, memPath, true, base != "", rp); err != nil {
+	// Con seguimiento: el siguiente freeze vuelca solo lo escrito desde ahora y
+	// lo funde con el diff que ya hay, o arma con ello el volcado completo.
+	seguir := base != "" || (congelarEnDiff() && mc.OnTTL != api.OnTTLRemove)
+	if err := c.ConPlazo(plazoVolcado(max(mc.MemMiB, mc.MemMaxMiB))).LoadSnapshotRepoint(ctx, snapPath, memPath, true, seguir, rp); err != nil {
 		// Un 507 de kling-hv (sin cupo de VMs) es falta de capacidad.
 		err = sinCapacidadVMM(err)
 		// Si el VMM contestó con un error, no cargó: el invitado no corrió y el
@@ -4563,6 +4614,9 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 	// Lo que reentregarCredenciales anotó en la copia.
 	cur.CredentialAnyDatabase = mc.CredentialAnyDatabase
 	m.socket[mc.ID] = sock
+	if seguir && base == "" {
+		m.apuntarMemoriaCargada(mc.ID, pid, filepath.Join(dir, "mem.file"), true)
+	}
 	m.persist()
 	out := *cur
 	m.mu.Unlock()
