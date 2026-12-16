@@ -4272,16 +4272,24 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 	}
 	defer releaseMem()
 	// Congelada y comprimida (volcado_comprimido.go): mem.file se reconstruye
-	// de mem.lz4, bloque a bloque y con su suma, antes de cargar nada.
-	if sl.Comprimido != nil {
-		if err := descomprimirVolcado(ctx, dir, sl.Comprimido, sl.MemBytes); errors.Is(err, errVolcadoIncompleto) {
-			return nil, fmt.Errorf("machine %q can't be thawed: %w. Its disk is intact: stop it and boot it cold "+
+	// de mem.lz4, bloque a bloque y con su suma, mientras se monta la red y
+	// arranca el VMM. Se espera antes del LoadSnapshot: no se carga nada a
+	// medias. El defer corre con el cerrojo de la máquina aún tomado.
+	var descomp *descompresion
+	explicarDescomp := func(err error) error {
+		if errors.Is(err, errVolcadoIncompleto) {
+			return fmt.Errorf("machine %q can't be thawed: %w. Its disk is intact: stop it and boot it cold "+
 				"(kling stop %s && kling start %s); the memory of the freeze is lost",
 				mc.Name, err, mc.Name, mc.Name)
-		} else if err != nil {
-			return nil, fmt.Errorf("machine %q can't be thawed: decompressing its memory dump: %w", mc.Name, err)
 		}
-		crono.marca(&crono.p.MemoryMS)
+		return fmt.Errorf("machine %q can't be thawed: decompressing its memory dump: %w", mc.Name, err)
+	}
+	if sl.Comprimido != nil {
+		var err error
+		if descomp, err = empezarDescompresion(ctx, dir, sl.Comprimido, sl.MemBytes); err != nil {
+			return nil, explicarDescomp(err)
+		}
+		defer descomp.cortar()
 	}
 	// Congelada en diferencial (diff_volcado.go): el VMM carga de un solo
 	// fichero, base + diff, que se construye aquí y vive mientras corra.
@@ -4508,6 +4516,14 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 	}
 	if err := esperarSello(); err != nil {
 		return abortar(fmt.Errorf("machine %q can't be thawed: couldn't retire the seal of its memory dump before loading it (is the disk full?): %w", mc.Name, err))
+	}
+	if descomp != nil {
+		if err := descomp.esperar(); err != nil {
+			return abortar(explicarDescomp(err))
+		}
+		// mirarMemoria lo vio cuando aún se estaba escribiendo.
+		cargada.fi = descomp.fi
+		crono.marca(&crono.p.MemoryMS)
 	}
 	// macOS: las rutas del daemon, para que el VMM no abra las del snap.file
 	// (reapuntar.go). En Linux, nil. Antes de intentoCarga: un fallo aquí no

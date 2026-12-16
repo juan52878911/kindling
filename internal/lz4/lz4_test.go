@@ -180,3 +180,18 @@ func BenchmarkMuestra(b *testing.B) {
 		}
 	})
 }
+
+// Compress no emite repeticiones de menos de minUtil bytes, y Decompress las
+// sigue admitiendo (los volcados de antes las llevan).
+func TestRepeticionesCortas(t *testing.T) {
+	src := []byte("0123abcd4567abcd89..................................")
+	var tb Tabla
+	if z := Compress(nil, src[:24], &tb); !bytes.Contains(z, src[:24]) {
+		t.Errorf("emitió una repetición de 4 bytes: %q", z)
+	}
+	corta := []byte{0x40, 'a', 'b', 'c', 'd', 4, 0, 0x50, 'v', 'w', 'x', 'y', 'z'}
+	dst := make([]byte, 13)
+	if err := Decompress(dst, corta); err != nil || string(dst) != "abcdabcdvwxyz" {
+		t.Errorf("%q, %v", dst, err)
+	}
+}

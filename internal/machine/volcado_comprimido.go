@@ -5,10 +5,10 @@ package machine
 // Una máquina que lleva congelada más de lo configurado deja su mem.file en
 // mem.lz4: bloques de 1 MiB en LZ4 (internal/lz4), cada uno con el CRC32C de
 // sus datos sin comprimir. Medido en kling-pve con node, python y alpine ya
-// perforados: 41-43 MiB de datos pasan a ~17 MiB (2,47×). El congelado y los
-// thaw de las que no llevan tanto dormidas no cambian; el thaw de una
-// comprimida descomprime antes de cargar (descomprimirVolcado) y paga esos
-// milisegundos.
+// perforados: 28-29 MiB de datos pasan a ~13 MiB (2,3×). El congelado y los
+// thaw de las que no llevan tanto dormidas no cambian; el de una comprimida
+// descomprime mientras arranca el VMM (empezarDescompresion) y tarda unos
+// 15 ms más que sin comprimir.
 //
 // Qué no se comprime: el mem.file de los dorados y de los snapshots por
 // imagen, que sus copias mapean y comparten en la caché de páginas (comprimir
@@ -488,33 +488,88 @@ func indiceComprimido(f *os.File, c *comprimido, memBytes int64) ([]registroZ, e
 	return regs, nil
 }
 
-// descomprimirVolcado reconstruye el mem.file de dir desde mem.lz4 antes de un
-// thaw. Valida la estructura entera antes de escribir nada, y cada bloque por
-// su CRC32C después de descomprimirlo: un bit cambiado en disco es un error,
-// no una RAM distinta en el invitado. Escribe a un temporal (disperso: sin
-// los huecos ni los bloques de ceros) y lo renombra a mem.file con el dueño y
-// los permisos de snap.file, que el VMM escribió igual que el mem.file.
+// descompresion es el mem.file de una comprimida que se está reconstruyendo.
+type descompresion struct {
+	cancelar context.CancelFunc
+	hecho    chan struct{}
+	// Cuando hecho está cerrado: el mem.file ya entero, y por qué no lo está.
+	fi  os.FileInfo
+	err error
+}
+
+// empezarDescompresion reconstruye el mem.file de dir desde mem.lz4 mientras el
+// thaw monta la red y lanza el VMM. Valida la estructura entera antes de
+// escribir ningún dato, y cada bloque por su CRC32C después de descomprimirlo:
+// un bit cambiado en disco es un error, no una RAM distinta en el invitado. El
+// fichero ya tiene su nombre, su tamaño, su dueño y sus permisos (los de
+// snap.file, que el VMM escribió igual que el mem.file) para poder enlazarlo en
+// el jail, pero no se puede cargar hasta que esperar devuelva nil. Si falla,
+// queda vacío, como lo dejó el barrido.
 //
 // Sin fsync: mientras el sello diga comprimido, mem.lz4 es el volcado y un
 // mem.file a medias tras un corte se vuelve a reconstruir en el siguiente
 // thaw. mem.lz4 se borra cuando el VMM ya cargó (thaw).
-func descomprimirVolcado(ctx context.Context, dir string, c *comprimido, memBytes int64) error {
-	f, err := os.OpenFile(filepath.Join(dir, memComprimida), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+func empezarDescompresion(ctx context.Context, dir string, c *comprimido, memBytes int64) (*descompresion, error) {
+	ruta := filepath.Join(dir, memComprimida)
+	f, err := os.OpenFile(ruta, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
-		return errComprimidoRoto("%v", err)
+		return nil, errComprimidoRoto("%v", err)
 	}
-	defer f.Close()
-	regs, err := indiceComprimido(f, c, memBytes)
+	out, err := crearMemVacia(dir, memBytes)
 	if err != nil {
-		return err
+		f.Close()
+		return nil, err
 	}
+	ctx, cancelar := context.WithCancel(ctx)
+	d := &descompresion{cancelar: cancelar, hecho: make(chan struct{})}
+	// Lee por delante: el índice va a saltos y en frío esperaba al disco en
+	// cada uno.
+	go precargar(ctx, ruta)
+	go func() {
+		defer close(d.hecho)
+		defer cancelar()
+		defer f.Close()
+		regs, err := indiceComprimido(f, c, memBytes)
+		if err == nil {
+			err = descomprimirBloques(ctx, f, out, regs)
+		}
+		if err == nil {
+			d.fi, err = out.Stat()
+		}
+		if err != nil {
+			_ = out.Truncate(0)
+		}
+		if cerr := out.Close(); err == nil {
+			err = cerr
+		}
+		d.err = err
+	}()
+	return d, nil
+}
+
+// esperar devuelve nil cuando el mem.file está entero y comprobado.
+func (d *descompresion) esperar() error {
+	<-d.hecho
+	return d.err
+}
+
+// cortar para la descompresión si sigue y espera a que nadie escriba ya en el
+// mem.file. Si ya acabó no hace nada.
+func (d *descompresion) cortar() {
+	d.cancelar()
+	<-d.hecho
+}
+
+// crearMemVacia deja en dir un mem.file nuevo, de tam bytes y sin datos, con el
+// dueño y los permisos de snap.file.
+func crearMemVacia(dir string, tam int64) (*os.File, error) {
 	ref, err := os.Lstat(filepath.Join(dir, "snap.file"))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	tmp, err := os.CreateTemp(dir, ".mem.file.*")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	ok := false
 	defer func() {
@@ -523,22 +578,16 @@ func descomprimirVolcado(ctx context.Context, dir string, c *comprimido, memByte
 			_ = os.Remove(tmp.Name())
 		}
 	}()
-	if err := tmp.Truncate(memBytes); err != nil {
-		return err
-	}
-	if err := descomprimirBloques(ctx, f, tmp, regs); err != nil {
-		return err
+	if err := tmp.Truncate(tam); err != nil {
+		return nil, err
 	}
 	if st, isUnix := ref.Sys().(*syscall.Stat_t); isUnix && (int(st.Uid) != os.Geteuid() || int(st.Gid) != os.Getegid()) {
 		if err := tmp.Chown(int(st.Uid), int(st.Gid)); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if err := tmp.Chmod(ref.Mode().Perm()); err != nil {
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
+		return nil, err
 	}
 	// Borrar antes y renombrar a un nombre libre: un rename que pisa otro
 	// fichero hace que ext4 (auto_da_alloc) escriba los datos nuevos en el
@@ -546,18 +595,19 @@ func descomprimirVolcado(ctx context.Context, dir string, c *comprimido, memByte
 	// sello lo fuerza justo antes de cargar: +55-70 ms con node en kling-pve.
 	memPath := filepath.Join(dir, "mem.file")
 	if err := os.Remove(memPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+		return nil, err
 	}
 	if err := os.Rename(tmp.Name(), memPath); err != nil {
-		return err
+		return nil, err
 	}
 	ok = true
-	return nil
+	return tmp, nil
 }
 
-// descomprimirBloques descomprime regs de f a out en paralelo, hasta cuatro a
-// la vez: los bloques no se solapan (indiceComprimido) y cada uno va a su
-// sitio con WriteAt. El primer error para a los demás.
+// descomprimirBloques descomprime regs de f a out en paralelo: los bloques no
+// se solapan (indiceComprimido) y cada uno va a su sitio con WriteAt. Hasta
+// tres a la vez: con cuatro, en un host de 4 CPU, retrasaban más al VMM que
+// arranca a la vez de lo que ganaban. El primer error para a los demás.
 func descomprimirBloques(ctx context.Context, f, out *os.File, regs []registroZ) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -575,7 +625,7 @@ func descomprimirBloques(ctx context.Context, f, out *os.File, regs []registroZ)
 		errMu.Unlock()
 		cancel()
 	}
-	trabajadores := min(4, runtime.GOMAXPROCS(0), len(regs))
+	trabajadores := min(3, runtime.GOMAXPROCS(0), len(regs))
 	for range trabajadores {
 		wg.Add(1)
 		go func() {

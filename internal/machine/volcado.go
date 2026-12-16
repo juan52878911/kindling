@@ -348,7 +348,7 @@ func volcadoValido(dir string, congelada *time.Time) error {
 
 	if s.Comprimido != nil {
 		// Solo el tamaño, como con mem.file: la estructura y las sumas de
-		// cada bloque se comprueban al descomprimir (descomprimirVolcado).
+		// cada bloque se comprueban al descomprimir (empezarDescompresion).
 		fi, err := os.Stat(filepath.Join(dir, memComprimida))
 		if err != nil {
 			return fmt.Errorf("%w: %s is missing", errVolcadoIncompleto, memComprimida)
