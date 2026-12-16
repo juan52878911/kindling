@@ -143,10 +143,40 @@ func apretarAntesDeVolcar(ctx context.Context, c *fc.Client, mc *api.Machine) in
 	// A la línea base y no a 0, como squeeze: con techo (mem_max) el globo
 	// retiene la diferencia. Sin cancelar: el volcado sigue aunque el cliente
 	// se haya ido, y un globo inflado en el dorado lo heredarían las copias.
-	if err := c.PatchBalloon(context.WithoutCancel(ctx), globoBase(mc)); err != nil {
+	base := globoBase(mc)
+	if err := c.PatchBalloon(context.WithoutCancel(ctx), base); err != nil {
 		log.Printf("warning: %s: could not deflate the balloon before the dump: %v", mc.ID[:12], err)
+	} else {
+		esperarDesinflado(ctx, c, base)
 	}
 	return max(entregado, 0)
+}
+
+// plazoDesinflado acota la espera de esperarDesinflado. Pasado, se vuelca igual.
+const plazoDesinflado = 300 * time.Millisecond
+
+// esperarDesinflado espera a que el invitado recupere las páginas del globo.
+//
+// Pausarlo antes deja el desinflado a medias DENTRO del volcado: cada thaw y
+// cada copia lo termina por su cuenta al reanudar, y devolver una página a la
+// lista de libres escribe en su struct page. En un invitado de 256 MiB son 1,5
+// MiB de memoria propia por copia, casi la mitad de lo que ensuciaba una recién
+// restaurada.
+func esperarDesinflado(ctx context.Context, c *fc.Client, baseMiB int) {
+	ctx, cancel := context.WithTimeout(ctx, plazoDesinflado)
+	defer cancel()
+	t := time.NewTicker(2 * time.Millisecond)
+	defer t.Stop()
+	for {
+		if s, err := c.BalloonStats(ctx); err != nil || s.ActualMiB <= baseMiB {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
 }
 
 // esperarGlobo espera, como mucho plazo, a que el globo se acerque al
