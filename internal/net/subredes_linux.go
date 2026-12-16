@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	stdnet "net"
+	"strings"
 	"syscall"
 )
 
@@ -29,8 +30,11 @@ func volcadoInterrumpido(msgs []syscall.NetlinkMessage) bool {
 	return false
 }
 
-// direccionesHost es DireccionesHost en Linux: un volcado de interfaces (para
-// los nombres) y uno de direcciones, sea cual sea el número de interfaces.
+// direccionesHost es DireccionesHost en Linux: un volcado de direcciones, sea
+// cual sea el número de interfaces. El nombre de la interfaz es su etiqueta
+// (IFA_LABEL), que el kernel pone igual al nombre si nadie pide otra; solo si
+// falta o es un alias ("eth0:1") se vuelcan también las interfaces, que es lo
+// caro (varias veces por máquina, cada interfaz con sus estadísticas).
 // Lee la dirección como la biblioteca estándar: IFA_LOCAL si la hay (en un
 // enlace punto a punto IFA_ADDRESS es la del otro extremo), si no
 // IFA_ADDRESS.
@@ -39,7 +43,7 @@ func direccionesHost() ([]DireccionHost, error) {
 	// el volcado (interfaces naciendo y muriendo), el kernel lo marca y puede
 	// faltar alguna. Un volcado así se repite; al tercero, error.
 	// Direcciones primero y nombres después: una interfaz que aparece entre los
-	// dos volcados tiene su nombre. Si aun así falta alguno, se relee una vez.
+	// dos volcados tiene su nombre.
 	var msgs []syscall.NetlinkMessage
 	for intento := 1; ; intento++ {
 		tab, err := volcarDirecciones()
@@ -57,11 +61,7 @@ func direccionesHost() ([]DireccionHost, error) {
 			return nil, fmt.Errorf("the address dump was interrupted (NLM_F_DUMP_INTR) %d times in a row: the host's addresses change too fast to list them", volcadosMax)
 		}
 	}
-	nombres, err := nombresInterfaces()
-	if err != nil {
-		return nil, err
-	}
-	reintentado := false
+	var nombres map[uint32]string
 	var res []DireccionHost
 	for i := range msgs {
 		m := &msgs[i]
@@ -75,23 +75,17 @@ func direccionesHost() ([]DireccionHost, error) {
 		// IfAddrmsg: familia, prefijo, flags y ámbito (un byte cada uno) y el
 		// índice de la interfaz, en el orden de bytes de la máquina.
 		idx := binary.NativeEndian.Uint32(m.Data[4:8])
-		nombre, ok := nombres[idx]
-		if !ok && !reintentado {
-			reintentado = true
-			if n2, err := nombresInterfaces(); err == nil {
-				nombres = n2
-				nombre, ok = nombres[idx]
-			}
-		}
-		if !ok {
-			continue // la interfaz se fue entre los dos volcados
-		}
 		attrs, err := syscall.ParseNetlinkRouteAttr(m)
 		if err != nil {
 			continue
 		}
 		var local, dir stdnet.IP
+		nombre := ""
 		for _, a := range attrs {
+			if a.Attr.Type == syscall.IFA_LABEL {
+				nombre = strings.TrimRight(string(a.Value), "\x00")
+				continue
+			}
 			if len(a.Value) < 4 {
 				continue
 			}
@@ -100,6 +94,16 @@ func direccionesHost() ([]DireccionHost, error) {
 				local = stdnet.IPv4(a.Value[0], a.Value[1], a.Value[2], a.Value[3]).To4()
 			case syscall.IFA_ADDRESS:
 				dir = stdnet.IPv4(a.Value[0], a.Value[1], a.Value[2], a.Value[3]).To4()
+			}
+		}
+		if nombre == "" || strings.Contains(nombre, ":") {
+			if nombres == nil {
+				if nombres, err = nombresInterfaces(); err != nil {
+					return nil, err
+				}
+			}
+			if nombre = nombres[idx]; nombre == "" {
+				continue // la interfaz se fue entre los dos volcados
 			}
 		}
 		if local != nil {

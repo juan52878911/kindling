@@ -267,6 +267,11 @@ func sysctlsImprescindibles() []string {
 // pudo, como antes.
 func aplicarSysctls(ns func(...string) error, nsName, nsIf string) error {
 	claves := append(append(sysctlsImprescindibles(), sysctlsNetns(nsIf)...), sysctlsIPv6(nsIf)...)
+	// Si la vía directa falla, se repiten todos con el comando, que distingue
+	// qué clave es la que falta.
+	if directaHecha("setting the sysctls", redDirecta.sysctls(nsName, claves)) {
+		return nil
+	}
 	err := ns(append([]string{"sysctl", "-q", "-w"}, claves...)...)
 	if err == nil {
 		return nil
@@ -1220,7 +1225,9 @@ func normalizarRegla(f []string) []string {
 	return out
 }
 
-// quitarMatchImplicito es f sin los -m tcp y -m udp, y sin comillas.
+// quitarMatchImplicito es f sin los -m tcp y -m udp, sin el motivo por defecto
+// de REJECT, sin comillas y con los estados de --ctstate en orden: iptables
+// los imprime en el suyo.
 func quitarMatchImplicito(f []string) []string {
 	out := make([]string, 0, len(f))
 	for i := 0; i < len(f); i++ {
@@ -1228,7 +1235,17 @@ func quitarMatchImplicito(f []string) []string {
 			i++
 			continue
 		}
-		out = append(out, strings.Trim(f[i], `"`))
+		if f[i] == "--reject-with" && i+1 < len(f) && f[i+1] == "icmp-port-unreachable" {
+			i++
+			continue
+		}
+		v := strings.Trim(f[i], `"`)
+		if i > 0 && f[i-1] == "--ctstate" {
+			estados := strings.Split(v, ",")
+			slices.Sort(estados)
+			v = strings.Join(estados, ",")
+		}
+		out = append(out, v)
 	}
 	return out
 }
@@ -1665,11 +1682,21 @@ func comprobarYReponerHost() error {
 	if a := accesoMontado.Load(); a != nil {
 		acceso = *a
 	}
+	// Si nadie ha tocado ninguna regla desde la última comprobación buena, no
+	// hay nada que mirar. El número se lee antes que las reglas: un cambio a
+	// mitad de la comprobación deja anotado uno viejo, y la siguiente las mira.
+	gen, hayGen := generacionReglas()
+	if hayGen && generacionBuena.Load() == gen {
+		return nil
+	}
 	estan, err := comprobarALaVez(centinelas(acceso, leerInstantanea()))
 	if err != nil {
 		return err
 	}
 	if !slices.Contains(estan, false) {
+		if hayGen {
+			generacionBuena.Store(gen)
+		}
 		return nil
 	}
 	inputMu.Lock()

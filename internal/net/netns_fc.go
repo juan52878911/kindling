@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // redEnHost: las /30 de los enlaces viven en el host y pueden chocar con las
@@ -139,6 +140,73 @@ func (n *Net) montarBase(tr *trazaSetup, owner int, conDNAT bool) error {
 	// Un borrado de conntrack pendiente de este mismo NSIP (la máquina
 	// anterior con este índice) no debe caer sobre los flujos de la nueva.
 	esperarConntrackHost(n.NSIP)
+	barrerConntrackHuerfano()
+	if err := n.montarEnlace(tr, owner); err != nil {
+		return err
+	}
+
+	// Los sysctl del netns, de una vez (aplicarSysctls): el reenvío,
+	// el endurecimiento de sysctlsNetns y la capa 1 de la barrera IPv6.
+	//
+	// El ARP del tap0 reintenta cada 50 ms en vez de cada 1 s. El daemon sondea
+	// al agente mientras el invitado aún arranca: la primera resolución queda
+	// incompleta y, con el valor por defecto, el kernel no la reintenta hasta
+	// 1 s después por muchos connect nuevos que se lancen. Junto con los
+	// intentos cortos de waitPort (el SYN perdido tampoco se retransmite antes
+	// de 1 s), un sandbox en frío pasó de 1,07 s a 0,44 s en el lab; cada uno
+	// por separado no movía nada.
+	//
+	// NO una entrada ARP permanente para el invitado, aunque su MAC sea fija:
+	// los dorados congelados cuando la MAC del tap0 aún era aleatoria guardan
+	// la vieja en su caché, y lo que se la corrige es justo la petición ARP del
+	// host (despertar.md, palanca 8). Con la entrada permanente el host no
+	// pregunta y esas restauraciones se quedaban sin red.
+	if err := aplicarSysctls(n.nsEn, n.NS, n.NSIf); err != nil {
+		return err
+	}
+	tr.fase("sysctl")
+
+	// Capa 2 de la barrera IPv6 (firewall.go): va en la base y no dentro de
+	// applyEgress. Esa rama devuelve sin pasar por applyEgress para
+	// none/internet cuando hay iptables-restore, así que si esta llamada
+	// viviera solo dentro de applyEgress se saltaría en el camino más común.
+	// Se aplica igual en los tres modos, por eso no depende de egress.
+	if err := n.applyIPv6Barrier(n.nsEn); err != nil {
+		return err
+	}
+	tr.fase("ip6")
+	if conDNAT {
+		if err := n.restoreRules(n.reglasBaseRanura()); err != nil {
+			return err
+		}
+		tr.fase("dnat")
+	}
+	return nil
+}
+
+// netnsPreparado: el primer netns de cada daemon lo crea `ip netns add`, que
+// además prepara /run/netns como montaje compartido. Desde entonces basta con
+// la vía directa.
+var netnsPreparado atomic.Bool
+
+// montarEnlace monta el netns, el veth y el tap con sus direcciones.
+func (n *Net) montarEnlace(tr *trazaSetup, owner int) error {
+	if netnsPreparado.Load() {
+		if directaHecha("setting up a network", redDirecta.montarEnlace(n, owner)) {
+			tr.fase("enlace")
+			return nil
+		}
+		borrarEnlace(n.NS, n.HostIf) // lo que dejara a medias
+	}
+	if err := n.montarEnlaceConIP(tr, owner); err != nil {
+		return err
+	}
+	netnsPreparado.Store(true)
+	return nil
+}
+
+// montarEnlaceConIP es montarEnlace con los comandos de iproute2.
+func (n *Net) montarEnlaceConIP(tr *trazaSetup, owner int) error {
 	// Los 11 procesos de ip del enlace son 3: el netns y un `ip -batch`
 	// por cada lado. `ip netns add` va aparte: en batch, según la versión de
 	// iproute2, el resto de líneas acabaría dentro del netns nuevo.
@@ -175,43 +243,6 @@ func (n *Net) montarBase(tr *trazaSetup, owner int, conDNAT bool) error {
 		return err
 	}
 	tr.fase("tap")
-
-	// Los sysctl del netns, en un solo proceso (aplicarSysctls): el reenvío,
-	// el endurecimiento de sysctlsNetns y la capa 1 de la barrera IPv6.
-	//
-	// El ARP del tap0 reintenta cada 50 ms en vez de cada 1 s. El daemon sondea
-	// al agente mientras el invitado aún arranca: la primera resolución queda
-	// incompleta y, con el valor por defecto, el kernel no la reintenta hasta
-	// 1 s después por muchos connect nuevos que se lancen. Junto con los
-	// intentos cortos de waitPort (el SYN perdido tampoco se retransmite antes
-	// de 1 s), un sandbox en frío pasó de 1,07 s a 0,44 s en el lab; cada uno
-	// por separado no movía nada.
-	//
-	// NO una entrada ARP permanente para el invitado, aunque su MAC sea fija:
-	// los dorados congelados cuando la MAC del tap0 aún era aleatoria guardan
-	// la vieja en su caché, y lo que se la corrige es justo la petición ARP del
-	// host (despertar.md, palanca 8). Con la entrada permanente el host no
-	// pregunta y esas restauraciones se quedaban sin red.
-	if err := aplicarSysctls(n.nsEn, n.NS, n.NSIf); err != nil {
-		return err
-	}
-	tr.fase("sysctl")
-
-	// Capa 2 de la barrera IPv6 (firewall.go): va en la base y no dentro de
-	// applyEgress. Esa rama devuelve sin pasar por applyEgress para
-	// none/internet cuando hay iptables-restore, así que si esta llamada
-	// viviera solo dentro de applyEgress se saltaría en el camino más común.
-	// Se aplica igual en los tres modos, por eso no depende de egress.
-	if err := n.applyIPv6Barrier(n.nsEn); err != nil {
-		return err
-	}
-	tr.fase("ip6")
-	if conDNAT {
-		if err := n.restoreRules(n.reglasBaseRanura()); err != nil {
-			return err
-		}
-		tr.fase("dnat")
-	}
 	return nil
 }
 
@@ -375,13 +406,17 @@ func (n *Net) Teardown() {
 func borrarEnlace(ns, hostIf string) bool {
 	borro := false
 	if existeRuta("/var/run/netns/" + ns) {
-		quiet("ip", "netns", "del", ns)
+		if !directaHecha("deleting a netns", redDirecta.borrarNetns(ns)) {
+			quiet("ip", "netns", "del", ns)
+		}
 		borro = true
 	}
 	// Después del netns: borrarlo se lleva el veth, pero el kernel lo hace en
 	// diferido y puede seguir ahí; `ip link del` lo quita en el acto.
 	if existeRuta("/sys/class/net/" + hostIf) {
-		quiet("ip", "link", "del", hostIf)
+		if !directaHecha("deleting a link", redDirecta.borrarEnlace(hostIf)) {
+			quiet("ip", "link", "del", hostIf)
+		}
 		borro = true
 	}
 	return borro
