@@ -157,11 +157,10 @@ func TestFreezeQueNoPuedeReanudarMarcaFallidaLaViva(t *testing.T) {
 	}
 }
 
-// Un sello que falla tras matar el VMM: antes solo se avisaba y la máquina
-// quedaba warm con volcado.en-curso en disco, que volcadoValido lee como un
-// freeze interrumpido; el Thaw pedía `kling rm` y no había VMM al que volver.
-// Ahora queda failed, con el error, y sin el volcado que nadie cargaría.
-func TestFreezeConSelloFallidoQuedaFallida(t *testing.T) {
+// Con un sello que falla el volcado no vale, y el VMM, que no se mata hasta
+// tenerlo, reanuda el invitado: la máquina sigue corriendo con su RAM, sin
+// restos, y se puede volver a congelar.
+func TestFreezeConSelloFallidoSigueCorriendo(t *testing.T) {
 	m := newTestManager(t)
 	m.bus = events.New()
 	id := "f1ee2e0000000006"
@@ -178,8 +177,14 @@ func TestFreezeConSelloFallidoQuedaFallida(t *testing.T) {
 	m.mu.Unlock()
 	// El volcado "escribe" la memoria pero no el estado: digest.File del
 	// snap.file falla al sellar.
+	conEstado := false
 	falso.enGancho(func(metodo, ruta string) {
 		if ruta == "/snapshot/create" {
+			if conEstado {
+				if err := os.WriteFile(filepath.Join(dir, "snap.file"), []byte("snap"), 0o600); err != nil {
+					t.Error(err)
+				}
+			}
 			if err := os.WriteFile(filepath.Join(dir, "mem.file"), make([]byte, 4096), 0o600); err != nil {
 				t.Error(err)
 			}
@@ -191,23 +196,23 @@ func TestFreezeConSelloFallidoQuedaFallida(t *testing.T) {
 	} else if !strings.Contains(err.Error(), "sealing") {
 		t.Errorf("error = %v: no dice que falló el sello", err)
 	}
-	viva := vivaDe(t, m, id)
-	if viva.State != api.StateFailed {
-		t.Fatalf("estado = %s, quería failed: warm con un volcado sin sellar no se descongela", viva.State)
+	if viva := vivaDe(t, m, id); viva.State != api.StateRunning || viva.Transition != "" {
+		t.Fatalf("estado = %s (%s), quería running", viva.State, viva.Transition)
 	}
-	if !strings.Contains(viva.LastErr, "sealing") {
-		t.Errorf("LastErr = %q: no cuenta por qué falló", viva.LastErr)
+	if p := falso.llamadasA(http.MethodPatch, "/vm"); len(p) == 0 || !strings.Contains(string(p[len(p)-1].Cuerpo), "Resumed") {
+		t.Errorf("el invitado no se reanudó: %v", p)
 	}
 	for _, f := range []string{marcaEnCurso, marcaOK, "mem.file", "snap.file"} {
 		if _, err := os.Stat(filepath.Join(dir, f)); err == nil {
 			t.Errorf("queda %s de un volcado que no vale", f)
 		}
 	}
-	m.mu.RLock()
-	_, haySocket := m.socket[id]
-	m.mu.RUnlock()
-	if haySocket {
-		t.Error("queda el socket de un VMM muerto")
+	conEstado = true
+	if _, err := m.Freeze(context.Background(), id); err != nil {
+		t.Fatalf("el freeze siguiente: %v", err)
+	}
+	if viva := vivaDe(t, m, id); viva.State != api.StateWarm {
+		t.Errorf("estado = %s, quería warm", viva.State)
 	}
 }
 

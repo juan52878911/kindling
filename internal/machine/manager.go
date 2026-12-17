@@ -2978,6 +2978,11 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 			return nil, err
 		}
 		mc = r
+		// En disco antes de volcar: si el daemon muere con el volcado sellado y
+		// la máquina aún figura en pausa, reconcile readoptaría su VMM.
+		if err := m.persistirYa(); err != nil {
+			return nil, err
+		}
 	}
 	if mc.State != api.StateRunning {
 		return nil, estadoInvalido("only a running machine can be frozen (it is %s)", mc.State)
@@ -3318,45 +3323,17 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 		}
 	}
 
-	// Con el snapshot en disco el proceso sobra: aquí es donde se libera la RAM.
-	//
-	// killPaused y no kill: el invitado lleva pausado desde antes del snapshot y
-	// no puede contestar. Los volúmenes ya se vaciaron arriba, con la máquina
-	// aún corriendo, que era el único momento posible.
-	//
-	// killPaused espera a que el proceso desaparezca (con plazo). Si sigue
-	// vivo, el volcado vale igual —la VM llevaba pausada desde antes—, pero
-	// ese VMM es de este freeze: se apunta para que Thaw no lo tome por uno
-	// suyo y lo readopte (vmmDeCongelado).
 	traza.paso("jail+diff")
+
+	// El VMM sigue vivo y en pausa hasta que el volcado está sellado: si el
+	// daemon muere antes, reconcile lo reanuda, y si muere después, la máquina
+	// queda warm (readoptable). Con el VMM ya muerto y el volcado sin sellar se
+	// perdía la RAM.
 	//
-	// Su muerte, el chroot y el cgroup van en paralelo con el perforado, la
-	// precarga y el hash del kernel, que no la necesitan: los ficheros
-	// salieron de la jaula por rename. La sincronización tampoco: con la VM en
-	// pausa el VMM ya no los escribe. Freeze la espera (esperarMuerte) antes de
-	// tocar los permisos y sellar el volcado, así que en disco nunca hay un volcado sellado con su VMM vivo sin apuntar, ni
-	// "hecho" antes de devolver la RAM: lo mismo que cuando iba en serie.
-	esperarMuerte := enParalelo(func() {
-		if pidViejo := mc.PID; !m.killPaused(mc.ID) && pidViejo > 0 {
-			m.apuntarVMMDeCongelado(mc.ID, pidViejo)
-		}
-		// El chroot del jail ya no sirve: se borra aquí, en segundo plano del
-		// despertar, y no al principio del siguiente thaw (3,3 ms medidos ahí).
-		if jailed {
-			if err := m.borrarJail(mc.ID); err != nil {
-				log.Printf("warning: %v", err)
-			}
-		}
-		// La red se queda montada: Thaw la reutiliza (ver red.go), y el
-		// vigilante la desmonta si la máquina pasa mucho tiempo congelada. El
-		// cgroup no hace nada sin proceso; Thaw lo recrea.
-		m.releaseCPU(mc.ID)
-	})
-	// Si despertó de un diferencial, el VMM mapeaba mem.full (base + diff):
-	// muerto el VMM no lo lee nadie, y mientras muere lo sigue mapeando por el
-	// inodo. Un freeze diferencial ya lo retiró al fundir; uno completo (tras
-	// un commit, con el diff apagado o sin base) lo dejaría ahí, y son GiB por
-	// copia dormida en ext4.
+	// Si despertó de un diferencial, mapea mem.full (base + diff) y lo sigue
+	// mapeando por el inodo. Un freeze diferencial ya lo retiró al fundir; uno
+	// completo (tras un commit, con el diff apagado o sin base) lo dejaría ahí,
+	// y son GiB por copia dormida en ext4.
 	_ = os.Remove(filepath.Join(dir, memFull))
 
 	// Firecracker vuelca la memoria entera, pero en una microVM recién arrancada
@@ -3394,18 +3371,13 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 		log.Printf("warning: %s: could not hash the kernel for the seal: %v", mc.Name, kerr)
 	}
 	traza.paso("hash-kernel")
-	esperarMuerte()
-	traza.paso("esperar-vmm")
 	cerrarVolcado(dir)
 	base := ""
 	if enDiff {
 		base = mc.DiffBase
 	}
-	// Sin poder sincronizar no se sella, y un volcado sin sellar NO vale:
-	// volcado.en-curso sigue ahí y volcadoValido lo lee como un freeze
-	// interrumpido, así que el Thaw pediría `kling rm`. Y el VMM ya está muerto: no hay a qué volver. La máquina queda failed,
-	// con el error y su disco (se puede arrancar de nuevo), y sin el volcado
-	// que nadie va a cargar.
+	// Sin poder sincronizar no se sella, y un volcado sin sellar NO vale: la
+	// máquina se reanuda, y su siguiente freeze es completo.
 	esperarSync()
 	traza.paso("sync")
 	if serr != nil {
@@ -3414,19 +3386,43 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 		serr = fmt.Errorf("sealing the frozen state: %w", serr)
 	}
 	traza.paso("sello")
-	esperarSiguiente()
-	traza.paso("siguiente-thaw")
 	if serr != nil {
-		// Como tras un diff fallido: el acumulado y su base tampoco valen ya.
+		esperarSiguiente()
 		m.borrarVolcado(mc.ID)
 		m.borrarAcumuladoDiff(mc.ID, dir)
 		m.olvidarDiffBase(mc.ID)
-		m.mu.Lock()
-		delete(m.socket, mc.ID)
-		m.mu.Unlock()
-		m.fail(mc, serr)
+		reanudar(serr)
 		return nil, serr
 	}
+
+	// Con el volcado sellado el proceso sobra: aquí es donde se libera la RAM.
+	//
+	// killPaused y no kill: el invitado lleva pausado desde antes del snapshot y
+	// no puede contestar. Los volúmenes ya se vaciaron arriba, con la máquina
+	// aún corriendo, que era el único momento posible.
+	//
+	// Antes se apunta el VMM: ni un reinicio ni Thaw lo readoptan si tarda en
+	// morir (vmmDeCongelado).
+	if mc.PID > 0 {
+		m.apuntarVMMDeCongelado(mc.ID, mc.PID)
+	}
+	if m.killPaused(mc.ID) {
+		m.olvidarVMMDeCongelado(mc.ID)
+	}
+	traza.paso("vmm")
+	// El chroot del jail ya no sirve: se borra aquí, en segundo plano del
+	// despertar, y no al principio del siguiente thaw (3,3 ms medidos ahí).
+	if jailed {
+		if err := m.borrarJail(mc.ID); err != nil {
+			log.Printf("warning: %v", err)
+		}
+	}
+	// La red se queda montada: Thaw la reutiliza (ver red.go), y el vigilante
+	// la desmonta si la máquina pasa mucho tiempo congelada. El cgroup no hace
+	// nada sin proceso; Thaw lo recrea.
+	m.releaseCPU(mc.ID)
+	esperarSiguiente()
+	traza.paso("siguiente-thaw")
 
 	m.mu.Lock()
 	live := m.byID[mc.ID]
@@ -3507,7 +3503,7 @@ func (m *Manager) prepararSiguienteThaw(ctx context.Context, mc *api.Machine, di
 	// caché es ella: es lo que cargará el VMM, y el diff no lo vuelve a leer
 	// nadie hasta el próximo freeze.
 	//
-	// Ahora, mientras muere el VMM, lo que esta copia ha escrito alguna vez,
+	// Ahora, mientras se sella el volcado, lo que esta copia ha escrito alguna vez,
 	// que es casi todo lo que tocará al despertar. El resto, en segundo plano
 	// y con turno (precargarEnFondo): ocupa más y el freeze no lo espera. Si
 	// solo se puso al día, sigue en la caché lo que usó.

@@ -85,12 +85,21 @@ func existe(path string) bool {
 
 // olvidarDiffBase deja a la máquina sin base: su siguiente freeze vuelca la
 // RAM entera. Para después de un snapshot completo o de un diff que falló.
+//
+// Vuelve con el estado en disco: quien llama va a reanudar el invitado con el
+// mapa de sucias ya a cero, y un daemon que muriera antes de escribirlo
+// volvería con la base de antes; el diferencial siguiente perdería páginas.
 func (m *Manager) olvidarDiffBase(id string) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if cur := m.byID[id]; cur != nil && cur.DiffBase != "" {
-		cur.DiffBase = ""
-		m.persist()
+	cur := m.byID[id]
+	if cur == nil || cur.DiffBase == "" {
+		m.mu.Unlock()
+		return
+	}
+	cur.DiffBase = ""
+	m.mu.Unlock()
+	if err := m.persistirYa(); err != nil {
+		log.Printf("warning: %s: its next freeze must be a full one, and %v", shortID(id), err)
 	}
 }
 

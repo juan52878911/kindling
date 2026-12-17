@@ -329,7 +329,9 @@ func (m *Manager) commit(ctx context.Context, ref, name string, replace bool, co
 	// limpieza. Si devuelve error, la plantilla no era recuperable y ya quedó
 	// marcada fallida.
 	var avisosCommit []string
+	esperarOlvido := func() {}
 	restaurarPlantilla := func() error {
+		esperarOlvido()
 		if reapuntado {
 			if err := lento.PatchDrive(limpio, "overlay", ownOverlay); err != nil {
 				// No se reanuda: correría escribiendo en el overlay dorado, que
@@ -534,7 +536,8 @@ func (m *Manager) commit(ctx context.Context, ref, name string, replace bool, co
 		defer previa.f.Close()
 	}
 	var vivos []tramo
-	m.olvidarDiffBase(mc.ID)
+	// Se escribe mientras vuelca, y restaurarPlantilla la espera.
+	esperarOlvido = enParalelo(func() { m.olvidarDiffBase(mc.ID) })
 	m.memoriaCargada.Delete(mc.ID)
 	// En macOS el VMM, confinado, no escribe en snapshots/: vuelca en el
 	// directorio de su máquina y el daemon lo clona a su sitio
