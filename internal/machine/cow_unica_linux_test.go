@@ -128,6 +128,13 @@ func TestMirarMemoriaConCopiaUnica(t *testing.T) {
 // Un enlace a cualquier otro sitio no es la copia del almacén.
 func TestEspejoUnicoSoloDentroDeSuDirectorio(t *testing.T) {
 	m, c, src := snapshotConAlmacen(t)
+	otro := filepath.Join(m.alm.dirBases(c.nombre()), "1-1"+sufijoBaseMemoria)
+	if err := os.MkdirAll(filepath.Dir(otro), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(otro, nil, 0o400); err != nil {
+		t.Fatal(err)
+	}
 	for _, dst := range []string{"/etc/passwd" + sufijoBaseMemoria, filepath.Join(m.alm.dirBases("otro"), "0-0"+sufijoBaseMemoria),
 		filepath.Join(m.alm.dirBases(c.nombre()), "0-0.ext4")} {
 		_ = os.Remove(src)
@@ -138,13 +145,6 @@ func TestEspejoUnicoSoloDentroDeSuDirectorio(t *testing.T) {
 			t.Errorf("%s pasa por copia única: %q", dst, got)
 		}
 		// Ni hace que el barrido tire el espejo que hay.
-		otro := filepath.Join(m.alm.dirBases(c.nombre()), "1-1"+sufijoBaseMemoria)
-		if err := os.MkdirAll(filepath.Dir(otro), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(otro, nil, 0o400); err != nil {
-			t.Fatal(err)
-		}
 		m.alm.barrer(func(string) bool { return false },
 			func(s string) string { return filepath.Join(m.snapDir(s), "overlay.ext4") },
 			func(s string) string { return filepath.Join(m.snapDir(s), "mem.file") })

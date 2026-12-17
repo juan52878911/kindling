@@ -19,7 +19,10 @@ func TestLecturaPreviaDevuelveLoQueHabia(t *testing.T) {
 	defer os.RemoveAll(dir)
 	dir, _ = filepath.Abs(dir)
 	p := filepath.Join(dir, "programa")
-	if err := os.WriteFile(p, append([]byte("#!/nada\n"), bytes.Repeat([]byte("x"), 1<<20)...), 0o755); err != nil {
+	// Cabe en los 128 KiB de read_ahead_kb por defecto: readahead(2) recorta
+	// cada petición a la ventana del disco, y la del host del test no la elegimos.
+	const relleno = 64 << 10
+	if err := os.WriteFile(p, append([]byte("#!/nada\n"), bytes.Repeat([]byte("x"), relleno)...), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	f, err := os.Open(p)
@@ -28,7 +31,7 @@ func TestLecturaPreviaDevuelveLoQueHabia(t *testing.T) {
 	}
 	defer f.Close()
 	enCache := func() (n int64) {
-		for _, x := range tramosEnCache(f, 1<<20+8) {
+		for _, x := range tramosEnCache(f, relleno+8) {
 			n += x.fin - x.ini
 		}
 		return n

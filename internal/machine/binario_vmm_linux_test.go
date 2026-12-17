@@ -1,6 +1,7 @@
 package machine
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"strconv"
@@ -23,6 +24,13 @@ func TestSoltarBinarioVMM(t *testing.T) {
 	}
 	copia := t.TempDir() + "/vmm"
 	if err := os.WriteFile(copia, b, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Al disco ya: el kernel no suelta páginas sucias, y puede tardar 30 s en
+	// escribirlas por su cuenta.
+	if f, err := os.Open(copia); err != nil {
+		t.Fatal(err)
+	} else if err := errors.Join(f.Sync(), f.Close()); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(copia, "-test.run=^TestAyudanteEco$")
@@ -62,7 +70,6 @@ func TestSoltarBinarioVMM(t *testing.T) {
 		return kib
 	}
 	antes := exe()
-	// Recién escrita, parte de la copia aún está sucia en la caché.
 	for plazo := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
 		if err := soltarBinarioVMM(cmd.Process.Pid); err != nil {
 			t.Skipf("este kernel no deja: %v", err)

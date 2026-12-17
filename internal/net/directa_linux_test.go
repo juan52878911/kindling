@@ -39,12 +39,13 @@ func conRedDeVerdad(t *testing.T) {
 	})
 }
 
-var volatil = regexp.MustCompile(`^\d+: |link/ether \S+ brd|link-netnsid \d+|@if\d+|valid_lft.*|qlen \d+|state \S+|,LOWER_UP|,NO-CARRIER|NO-CARRIER,|,M-DOWN`)
+var volatil = regexp.MustCompile(`^\d+: |link-netnsid \d+|@if\d+|valid_lft.*|qlen \d+|state \S+|,LOWER_UP|,NO-CARRIER|NO-CARRIER,|,M-DOWN`)
 
 // fotoDeRed es lo que se ve de una red desde los dos lados, sin lo que cambia
 // de una a otra (índices, MAC aleatorias del veth).
 func fotoDeRed(t *testing.T, n *Net) string {
 	t.Helper()
+	macTap := strings.ToLower(TapMAC)
 	var b strings.Builder
 	for _, o := range [][]string{
 		{"ip", "-4", "addr", "show", "dev", n.HostIf},
@@ -52,12 +53,14 @@ func fotoDeRed(t *testing.T, n *Net) string {
 		{"ip", "-n", n.NS, "route", "show", "table", "all"},
 		{"ip", "-n", n.NS, "-d", "tuntap"},
 	} {
-		out, err := exec.Command(o[0], o[1:]...).CombinedOutput()
+		// Sin stderr: `ip tuntap` recorre /proc y se queja de cada proceso que
+		// muere entretanto.
+		out, err := exec.Command(o[0], o[1:]...).Output()
 		if err != nil {
-			t.Fatalf("%v: %v: %s", o, err, out)
+			t.Fatalf("%v: %v", o, err)
 		}
 		for _, l := range strings.Split(string(out), "\n") {
-			if strings.Contains(l, "link/ether") && !strings.Contains(l, TapMAC) {
+			if strings.Contains(l, "link/ether") && !strings.Contains(l, macTap) {
 				continue
 			}
 			if l = strings.TrimSpace(volatil.ReplaceAllString(l, "")); l != "" {
@@ -110,7 +113,7 @@ func TestRedDirectaEsLaDeLosComandos(t *testing.T) {
 	if con != sin {
 		t.Errorf("con comandos:\n%s\ndirecta:\n%s", con, sin)
 	}
-	if !strings.Contains(sin, GuestGW) || !strings.Contains(sin, "user 1000") {
+	if !strings.Contains(sin, GuestGW) || !strings.Contains(sin, "user 1000") || !strings.Contains(sin, strings.ToLower(TapMAC)) {
 		t.Errorf("la foto no ve el tap:\n%s", sin)
 	}
 }
