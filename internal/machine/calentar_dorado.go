@@ -77,13 +77,12 @@ func (m *Manager) CalentarDorado(ctx context.Context, name string, req api.WarmS
 			m.soltarAnclado(name)
 		}
 	}
-	fi, err := os.Stat(mem)
-	if err != nil {
-		return nil, err
-	}
+	res := &api.WarmSnapshotResult{Bytes: allocatedBytes(mem), Pinned: m.estaAnclado(name)}
 	// Los bloques de un fichero troceado incluyen metadatos de ext4, que no se
 	// pueden cachear: nunca más que el tamaño.
-	res := &api.WarmSnapshotResult{Bytes: min(allocatedBytes(mem), fi.Size()), Pinned: m.estaAnclado(name)}
+	if fi, err := os.Stat(mem); err == nil {
+		res.Bytes = min(res.Bytes, fi.Size())
+	}
 	res.CachedBytes = min(bytesEnCache(mem), res.Bytes)
 	if res.CachedBytes >= res.Bytes {
 		return res, nil
