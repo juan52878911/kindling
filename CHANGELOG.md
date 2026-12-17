@@ -86,9 +86,19 @@ Binaries for every release are on the [Releases](https://github.com/juan52878911
 - Running machines take less host RAM on Linux, with the same thaw and exec times (docs/optimizacion-extrema.md). Memory of its own for a 256 MiB machine, 10 minutes idle: node 73 → 15 MiB, postgres 116 → 37, python 39 → 19.
   - Guests report free memory in small blocks (8 KiB up to 256 MiB of RAM, larger above) instead of 4 MiB, so most of what a guest frees goes back to the host. `KLING_FREE_PAGE_REPORTING=0` still turns reporting off.
   - `daemon.idle_reclaim` (`auto` by default, `on`, `off`; `KLING_IDLE_RECLAIM`, `KLING_IDLE_RECLAIM_AFTER`): a machine idle for 2 minutes drops its guest page cache. If the host swap is zram, the rest of its memory goes there; `on` uses any swap. On macOS only `on` does anything, and only with kling-hv. New metrics: `kling_idle_cache_drops_total`, `kling_idle_cache_dropped_mib_total`, `kling_idle_reclaims_total`, `kling_idle_reclaimed_mib_total`.
-  - Image snapshots (`run -image`) include the service's executables and libraries, so machines share them: a new node machine 63 → 14 MiB. The node image's snapshot grows from 31 to 163 MiB on disk.
+  - Image snapshots (`run -image`) include the service's executables and libraries where their memory is kept in a single compressed copy (Linux, jailer, Btrfs store), so machines share them: a new node machine 63 → 14 MiB.
   - Freeze and save wait up to 300 ms for the balloon to deflate, so each copy dirties about 1 MiB less.
   - Run `kling image refresh` so existing images get the guest agent this needs, and save templates again.
+- Machine operations on Linux do less work (docs/optimizacion-extrema.md has every figure, better or worse):
+  - Freeze, save and fork dump only the memory that changed and build the rest from the previous dump. A saved copy hashes only the 64 KiB leaves that changed (snapshot meta schema 6: older snapshots still load, and an older kling refuses these).
+  - After a machine is created, one jailed, empty Firecracker waits for the next one and leaves after 2 minutes. `KLING_SPARE_VMM=0` turns it off.
+  - A machine's network, Btrfs subvolumes and jail are set up without helper processes.
+  - The memory of an image snapshot is kept once, compressed, in the Btrfs store, except for most of the pages a guest reads on wake-up: 62 → 63 MiB for node, 27 for python, 25 for alpine.
+  - The store's loop device uses direct I/O, so the host doesn't cache its contents twice.
+  - A compressed dump (`KLING_COMPRESS_FROZEN_AFTER`) is decompressed while the VMM starts: about 15 ms over a raw one on a cold thaw instead of 30-55.
+  - The first new process after a thaw gets its files read ahead. On `-fresh` node machines it is still slower than before #356 (63 → 93-101 ms), in exchange for 81 → 29 MiB per frozen machine.
+  - The daemon sleeps when no machine runs: 73 → 5 wakeups per second.
+  - A frozen machine's VMM is killed after its dump is sealed, not before: killing the daemon during a freeze no longer loses the machine's memory, and a dump that can't be sealed leaves the machine running instead of failed. After a freeze or a commit cut by a daemon restart, the next freeze dumps all the memory.
 - Round 9 behaviour changes:
   - `-wait` on model builds and deploys defaults to a deadline that grows with the model's size instead of a fixed one.
   - The credential store moves to version 4 once a credential uses `upstream`; an older kling refuses it instead of misreading it.
