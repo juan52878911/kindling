@@ -106,6 +106,25 @@ func TestUnicaCopiaPerdidaNoEstaLista(t *testing.T) {
 	}
 }
 
+// Con la copia única también se sabe desde dónde cuenta el VMM: si no, guardar o
+// ramificar una máquina recién salida de la imagen vuelca la RAM entera.
+func TestMirarMemoriaConCopiaUnica(t *testing.T) {
+	m, c, src := snapshotConAlmacen(t)
+	espejo := filepath.Join(m.alm.dirBases(c.nombre()), "0-0"+sufijoBaseMemoria)
+	if err := os.MkdirAll(filepath.Dir(espejo), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(src, espejo); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(espejo, src); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.mirarMemoria("0123456789abcdef", src); got.ruta != espejo || got.fi == nil {
+		t.Errorf("no se apunta el espejo: %+v", got)
+	}
+}
+
 // Un enlace a cualquier otro sitio no es la copia del almacén.
 func TestEspejoUnicoSoloDentroDeSuDirectorio(t *testing.T) {
 	m, c, src := snapshotConAlmacen(t)

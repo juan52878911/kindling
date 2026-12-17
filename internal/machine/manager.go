@@ -4550,7 +4550,7 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 	start := time.Now()
 	// Con seguimiento: el siguiente freeze vuelca solo lo escrito desde ahora y
 	// lo funde con el diff que ya hay, o arma con ello el volcado completo.
-	seguir := base != "" || (congelarEnDiff() && mc.OnTTL != api.OnTTLRemove)
+	seguir := base != "" || congelarEnDiff()
 	if err := c.ConPlazo(plazoVolcado(max(mc.MemMiB, mc.MemMaxMiB))).LoadSnapshotRepoint(ctx, snapPath, memPath, true, seguir, rp); err != nil {
 		// Un 507 de kling-hv (sin cupo de VMs) es falta de capacidad.
 		err = sinCapacidadVMM(err)

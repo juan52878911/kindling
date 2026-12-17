@@ -527,9 +527,8 @@ func TestHuecosFiables(t *testing.T) {
 	}
 }
 
-// El seguimiento de páginas sucias protege contra escritura toda la RAM del
-// invitado: cada primera escritura es una salida de EPT. Una copia on_ttl=remove
-// nunca se congela, así que no debe pagarlo.
+// Todas las copias menos las de imagen en un host donde su volcado no puede
+// compartir bloques con ella.
 func TestCargarConSeguimiento(t *testing.T) {
 	t.Setenv("KLING_DIFF_FREEZE", "")
 	if !congelarEnDiff() {
@@ -538,20 +537,17 @@ func TestCargarConSeguimiento(t *testing.T) {
 	casos := []struct {
 		porImagen bool
 		cow       string
-		onTTL     string
 		quiere    bool
 	}{
-		{false, cowModoCopy, api.OnTTLFreeze, true},
-		{false, cowModoStore, "", true},
-		{false, cowModoStore, api.OnTTLRemove, false},
-		{true, cowModoStore, api.OnTTLFreeze, true},
-		{true, cowModoReflink, "", true},
-		{true, cowModoCopy, api.OnTTLFreeze, false},
-		{true, cowModoStore, api.OnTTLRemove, false},
+		{false, cowModoCopy, true},
+		{false, cowModoStore, true},
+		{true, cowModoStore, true},
+		{true, cowModoReflink, true},
+		{true, cowModoCopy, false},
 	}
 	for _, c := range casos {
-		if got := cargarConSeguimiento(c.porImagen, c.cow, c.onTTL); got != c.quiere {
-			t.Errorf("cargarConSeguimiento(%v,%q,%q)=%v, quiero %v", c.porImagen, c.cow, c.onTTL, got, c.quiere)
+		if got := cargarConSeguimiento(c.porImagen, c.cow); got != c.quiere {
+			t.Errorf("cargarConSeguimiento(%v,%q)=%v, quiero %v", c.porImagen, c.cow, got, c.quiere)
 		}
 	}
 }

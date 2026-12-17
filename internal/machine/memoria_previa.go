@@ -41,6 +41,8 @@ func (m *Manager) mirarMemoria(id, ruta string) memoriaCargada {
 	if m.alm != nil && nombreSeguro(id) == nil {
 		if dst, err := os.Readlink(ruta); err == nil && dst == filepath.Join(m.alm.dirInstancia(id), memFull) {
 			ruta = dst
+		} else if unico := m.alm.espejoUnico(filepath.Base(filepath.Dir(ruta)), ruta); unico != "" {
+			ruta = unico
 		}
 	}
 	c := memoriaCargada{ruta: ruta, mapeada: true}

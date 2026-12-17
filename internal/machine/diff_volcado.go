@@ -71,11 +71,9 @@ func congelarEnDiff() bool {
 // y entonces solo si el volcado puede compartir bloques con él (cow, el modo en
 // uso): así el despertar no copia nada. Sin eso vuelca entera, como siempre.
 // Mientras la copia exista, retirarSnapshot se niega a borrar su base.
-// Una copia on_ttl=remove no se congela nunca: seguirla solo añadiría una salida
-// de EPT por primera escritura a cada página. Si alguien la congela a mano, no
-// tiene DiffBase (solo se fija con seguimiento) y vuelca la RAM entera.
-func cargarConSeguimiento(porImagen bool, cow, onTTL string) bool {
-	return congelarEnDiff() && onTTL != api.OnTTLRemove &&
+// También las on_ttl=remove: no se congelan, pero sí se ramifican (fork).
+func cargarConSeguimiento(porImagen bool, cow string) bool {
+	return congelarEnDiff() &&
 		(!porImagen || cow == cowModoStore || cow == cowModoReflink)
 }
 

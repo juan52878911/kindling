@@ -2080,7 +2080,7 @@ func (m *Manager) runFromUna(ctx context.Context, req api.RunRequest, ai *arranq
 	// entera (F-01).
 	// Con seguimiento de páginas sucias si la copia se va a congelar en
 	// diferencial (diff_volcado.go): solo lo que escriba desde el dorado.
-	enDiff := cargarConSeguimiento(ai != nil, m.cow.actual(), req.OnTTL)
+	enDiff := cargarConSeguimiento(ai != nil, m.cow.actual())
 	// macOS: las rutas del daemon, para que el VMM no abra las del snap.file
 	// (reapuntar.go). En Linux, nil.
 	rp, rerr := m.reapuntarDe(ctx, c, pid, func() (*fc.Repoint, error) {
