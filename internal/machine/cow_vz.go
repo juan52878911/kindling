@@ -49,6 +49,7 @@ func (m *Manager) barrerBindsJail() {}
 
 // La memoria de un snapshot por imagen solo está dos veces con el almacén.
 func comprimirEspejos(string)                                          {}
+func descomprimirDespertar(context.Context, string) error              { return nil }
 func (m *Manager) puedeUnica() bool                                    { return false }
 func (m *Manager) avisarUnica(context.Context, string)                 {}
 func (m *Manager) prepararUnica(id, snap string) (string, error)       { return "", nil }

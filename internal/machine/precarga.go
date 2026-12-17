@@ -105,6 +105,9 @@ func leerTramo(ctx context.Context, f *os.File, t tramo, buf []byte) (leidos int
 		if ctx.Err() != nil {
 			return leidos, false
 		}
+		if q := p + precargaAdelanto; q < t.fin {
+			pedirLectura(f, q, min(precargaTrozo, t.fin-q))
+		}
 		n := min(int64(len(buf)), t.fin-p)
 		k, err := f.ReadAt(buf[:n], p)
 		leidos += int64(max(k, 0))
@@ -116,11 +119,13 @@ func leerTramo(ctx context.Context, f *os.File, t tramo, buf []byte) (leidos int
 	return leidos, true
 }
 
-// precargaTrozo es lo que precargar lee de una vez, y precargaVentana de
-// cuánto en cuánto mira qué falta.
+// precargaTrozo es lo que precargar lee de una vez, precargaVentana de cuánto
+// en cuánto mira qué falta y precargaAdelanto lo que va pidiendo por delante de
+// lo que espera. Con más adelanto no se lee antes.
 const (
-	precargaTrozo   = 1 << 20
-	precargaVentana = 32 << 20
+	precargaTrozo    = 1 << 20
+	precargaAdelanto = 2 * precargaTrozo
+	precargaVentana  = 32 << 20
 )
 
 // precargasMax es cuántas precargas de thaw corren a la vez en el daemon.
@@ -158,9 +163,21 @@ func precargarEnFondo(ctx context.Context, path string, leer func(context.Contex
 // Lo fija el núcleo del invitado y no la imagen: medido con 6.1 y 256 MiB, en
 // alpine, node y python sale lo mismo, 18-20 MiB. Con otro núcleo se pediría de
 // más o de menos, y solo costaría tiempo: lo que falte lo lee quien lo toque.
-var zonasDespertar = [][2]int64{
+var zonasDespertar = []zonaMemoria{
 	{-8, -5}, {-2, 0}, {0, 10}, {16, 21}, {24, 35}, // casi todo
 	{-5, -2}, {10, 16}, {21, 24}, {35, 40}, // páginas sueltas
+}
+
+// zonaMemoria es [desde, hasta) en MiB; en negativo, contando desde el final.
+type zonaMemoria [2]int64
+
+// limites es la zona, en bytes, en un fichero de tam.
+func (z zonaMemoria) limites(tam int64) (off, hasta int64) {
+	off, hasta = z[0]<<20, z[1]<<20
+	if z[0] < 0 {
+		off, hasta = tam+off, tam+hasta
+	}
+	return max(off, 0), min(hasta, tam)
 }
 
 // precargarDespertar pide de golpe esas zonas, sin esperar a que lleguen:
@@ -183,11 +200,8 @@ func precargarDespertar(ctx context.Context, path string) int64 {
 	tam := fi.Size()
 	var pedidos int64
 	for _, z := range zonasDespertar {
-		off, hasta := z[0]<<20, z[1]<<20
-		if z[0] < 0 {
-			off, hasta = tam+off, tam+hasta
-		}
-		for off = max(off, 0); off < min(hasta, tam); {
+		off, hasta := z.limites(tam)
+		for off < hasta {
 			ini, fin := siguientesDatos(f, off, tam)
 			fin = min(fin, hasta)
 			for p := ini; p < fin; p += precargaTrozo {

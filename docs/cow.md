@@ -181,6 +181,10 @@ Btrfs se formatea con `mkfs.btrfs -K -m single -d single -L kling-cow` y se mont
   dispositivo lo admite, y un loop lo admite **agujereando el fichero de debajo**. El
   almacén dejaría de estar reservado y podría quedarse sin sitio debajo, que es justo lo
   que la reserva con `fallocate` evita. Lo mismo en el formateo.
+- Con el almacén ya montado, XFS o Btrfs, el daemon pone su loop en **E/S directa**
+  (`LOOP_SET_DIRECT_IO`). Sin eso, cada bloque está dos veces en la caché del host: en el
+  fichero del almacén y en el de dentro. `fsync` llega al disco igual. Si el sistema de
+  ficheros de debajo no puede, el log lo dice y el loop sigue pasando por la caché.
 - Todo lo demás es idéntico: reserva entera, temporal + rename durable, comprobación
   del montaje por ruta canónica y **tipo** (un Btrfs montado donde se espera el XFS, o
   al revés, no es el almacén), prueba de FICLONE real dentro del almacén antes de
@@ -240,7 +244,8 @@ cada una está dos veces en disco: el original en `snapshots/<nombre>/` y su esp
 si el almacén es Btrfs y hay jailer: el `mem.file` del snapshot pasa a ser un enlace a su
 espejo, que Btrfs guarda comprimido con zstd (la propiedad `compression` del directorio,
 no una opción de montaje). Los clones comparten esos bloques y lo que escribe cada
-instancia va sin comprimir.
+instancia va sin comprimir. Las zonas que el invitado lee al despertar se guardan sin
+comprimir: con la caché fría, descomprimirlas alargaba el thaw de 5 a 8 ms.
 
 Al VMM le llega ese fichero y ninguno más, montado de solo lectura en su propio espacio
 de montajes (`open_tree`, `mount_setattr` y `move_mount`) cuando ya está encerrado. Si el

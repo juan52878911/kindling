@@ -567,6 +567,9 @@ type almacenCoW struct {
 	desmontar    func(dir string) error
 	agrandar     func(ctx context.Context, img, dir string, bytes int64) error
 
+	// directo quita al loop del almacén su caché (cow_fc.go). nil en un test.
+	directo func(dir, img string) error
+
 	// Cuota por instancia (cow_cuota.go). Todas nil en un test o sin las
 	// herramientas: el almacén funciona igual, sin cuota.
 	//   detectarCuota dice qué cuota impone este montaje ("prjquota", "qgroup" o "").
@@ -906,6 +909,11 @@ func (a *almacenCoW) asegurarMontado(ctx context.Context) error {
 	}
 	if err := a.disponer(); err != nil {
 		return err
+	}
+	if a.directo != nil {
+		if err := a.directo(a.dir, a.img); err != nil {
+			log.Printf("copy-on-write store %s: its loop device keeps going through the page cache: %v", a.dir, err)
+		}
 	}
 	a.cuota = ""
 	if a.detectarCuota != nil {

@@ -62,6 +62,54 @@ func comprimirEspejos(dir string) {
 	_ = syscall.Setxattr(dir, xattrComprimir, []byte(algoritmoEspejos), 0)
 }
 
+// descomprimirDespertar reescribe sin comprimir, en el espejo path, lo que el
+// invitado lee al despertar (zonasDespertar): con la caché fría, descomprimirlo
+// alargaba un thaw de 5 a 8 ms. Donde no hay compresión no hace nada.
+func descomprimirDespertar(ctx context.Context, path string) error {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	// Lo pendiente de escribir se comprime o no según el atributo que haya al
+	// bajarlo a disco: primero baja lo copiado.
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	if err := syscall.Setxattr(path, xattrComprimir, []byte("none"), 0); err != nil {
+		return nil
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	buf := make([]byte, 1<<20)
+	for _, z := range zonasDespertar {
+		off, hasta := z.limites(fi.Size())
+		for off < hasta {
+			ini, fin, err := siguientesDatosEstricto(f, off, fi.Size())
+			if err != nil {
+				return err
+			}
+			for fin = min(fin, hasta); ini < fin; {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				b := buf[:min(int64(len(buf)), fin-ini)]
+				if _, err := f.ReadAt(b, ini); err != nil {
+					return err
+				}
+				if _, err := f.WriteAt(b, ini); err != nil {
+					return err
+				}
+				ini += int64(len(b))
+			}
+			off = max(fin, ini)
+		}
+	}
+	return nil
+}
+
 // puedeUnica dice si la memoria de un snapshot por imagen se puede guardar una
 // sola vez, en el almacén.
 func (m *Manager) puedeUnica() bool {

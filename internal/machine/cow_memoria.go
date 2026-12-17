@@ -107,7 +107,8 @@ func (a *almacenCoW) baseMemoria(ctx context.Context, snap, src string, t *tiemp
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
-	if strings.HasPrefix(snap, prefijoImagen) {
+	deImagen := strings.HasPrefix(snap, prefijoImagen)
+	if deImagen {
 		comprimirEspejos(dir)
 	}
 	tmp := filepath.Join(dir, ".tmp-"+filepath.Base(ruta))
@@ -119,6 +120,9 @@ func (a *almacenCoW) baseMemoria(ctx context.Context, snap, src string, t *tiemp
 	a.espejando[ruta] = hecho
 	a.mu.Unlock()
 	err = a.copiar(ctx, src, tmp)
+	if err == nil && deImagen {
+		err = descomprimirDespertar(ctx, tmp)
+	}
 	a.mu.Lock()
 	delete(a.espejando, ruta)
 	close(hecho)

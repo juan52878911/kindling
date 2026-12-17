@@ -111,8 +111,8 @@ func TestPrecargarDespertarPideSusZonas(t *testing.T) {
 		return ruta
 	}
 	for _, c := range []struct{ tam, quiero int64 }{
-		{64 * mib, (3 + 2 + 10 + 5 + 11) * mib},
-		{20 * mib, (3 + 2 + 10 + 4) * mib},
+		{64 * mib, (3 + 2 + 10 + 5 + 11 + 3 + 6 + 3 + 5) * mib},
+		{20 * mib, (3 + 2 + 10 + 4 + 3 + 6) * mib}, // las del final pisan a las otras
 		{mib + 1, 2 * (mib + 1)}, // la del final y la del principio son la misma
 		{0, 0},
 	} {
