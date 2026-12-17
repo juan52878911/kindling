@@ -300,11 +300,12 @@ cmd_build() {
     sleep 1
   done
 
-  # La IP del invitado sale de su línea de comandos (ip=A::GW:MASK::eth0:off):
+  # La IP del invitado sale de su línea de comandos (ip=A::GW:MASK::eth0:off,
+  # o kling.net=A/30,GW si la red la pone el agente):
   # es la misma en todas las máquinas y por eso el dorado sirve para todas.
   local cmdline ip
   cmdline="$("${K[@]}" exec "$m" -- cat /proc/cmdline)"
-  ip="$(printf '%s' "$cmdline" | tr ' ' '\n' | sed -n 's/^ip=\([0-9.]*\)::.*/\1/p' | head -n1)"
+  ip="$(printf '%s' "$cmdline" | tr ' ' '\n' | sed -n -e 's/^ip=\([0-9.]*\)::.*/\1/p' -e 's/^kling\.net=\([0-9.]*\)\/.*/\1/p' | head -n1)"
   [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "no encuentro la IP del invitado en /proc/cmdline"
 
   # Lo de -conf y -preload, a un fichero que SETUP añade a postgresql.conf

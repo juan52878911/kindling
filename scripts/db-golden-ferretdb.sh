@@ -193,7 +193,7 @@ SQL
 
   local ip cmdline
   cmdline="$("${K[@]}" exec "$m" -- cat /proc/cmdline)"
-  ip="$(printf '%s' "$cmdline" | tr ' ' '\n' | sed -n 's/^ip=\([0-9.]*\)::.*/\1/p' | head -n1)"
+  ip="$(printf '%s' "$cmdline" | tr ' ' '\n' | sed -n -e 's/^ip=\([0-9.]*\)::.*/\1/p' -e 's/^kling\.net=\([0-9.]*\)\/.*/\1/p' | head -n1)"
 
   say "guardando la máquina viva como plantilla $name"
   "${K[@]}" save -replace -warm=false "$m" "$name"
