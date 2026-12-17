@@ -244,8 +244,9 @@ cada una está dos veces en disco: el original en `snapshots/<nombre>/` y su esp
 si el almacén es Btrfs y hay jailer: el `mem.file` del snapshot pasa a ser un enlace a su
 espejo, que Btrfs guarda comprimido con zstd (la propiedad `compression` del directorio,
 no una opción de montaje). Los clones comparten esos bloques y lo que escribe cada
-instancia va sin comprimir. Las zonas que el invitado lee al despertar se guardan sin
-comprimir: con la caché fría, descomprimirlas alargaba el thaw de 5 a 8 ms.
+instancia va sin comprimir. Las zonas que el invitado lee casi enteras al
+despertar se guardan sin comprimir: cuesta unos 12 MiB por imagen y ahorra de 2 a 4 ms en
+cada thaw con la caché fría.
 
 Al VMM le llega ese fichero y ninguno más, montado de solo lectura en su propio espacio
 de montajes (`open_tree`, `mount_setattr` y `move_mount`) cuando ya está encerrado. Si el

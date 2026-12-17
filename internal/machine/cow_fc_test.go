@@ -324,7 +324,8 @@ func TestAlmacenBtrfsDeVerdad(t *testing.T) {
 			t.Fatalf("filefrag: %v: %s", err, out)
 		}
 		comprimidos := strings.Count(string(out), "encoded")
-		if comprimidos == 0 || comprimidos > (len(datos)-40<<20)/(128<<10) {
+		// zonasDespertar son 31 MiB de los 64; en los bordes sobra algún tramo.
+		if comprimidos == 0 || comprimidos > (len(datos)-30<<20)/(128<<10) {
 			t.Errorf("%d tramos comprimidos:\n%s", comprimidos, out)
 		}
 	}

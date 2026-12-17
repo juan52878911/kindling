@@ -3,6 +3,7 @@ package machine
 import (
 	"context"
 	"os"
+	"slices"
 	"sync/atomic"
 )
 
@@ -163,10 +164,12 @@ func precargarEnFondo(ctx context.Context, path string, leer func(context.Contex
 // Lo fija el núcleo del invitado y no la imagen: medido con 6.1 y 256 MiB, en
 // alpine, node y python sale lo mismo, 18-20 MiB. Con otro núcleo se pediría de
 // más o de menos, y solo costaría tiempo: lo que falte lo lee quien lo toque.
-var zonasDespertar = []zonaMemoria{
-	{-8, -5}, {-2, 0}, {0, 10}, {16, 21}, {24, 35}, // casi todo
-	{-5, -2}, {10, 16}, {21, 24}, {35, 40}, // páginas sueltas
-}
+var (
+	zonasDespertar = []zonaMemoria{{-8, -5}, {-2, 0}, {0, 10}, {16, 21}, {24, 35}}
+	// zonasSueltas son las que toca solo en parte: se leen por delante, pero
+	// guardarlas sin comprimir cuesta más disco del que ahorra en tiempo.
+	zonasSueltas = []zonaMemoria{{-5, -2}, {10, 16}, {21, 24}, {35, 40}}
+)
 
 // zonaMemoria es [desde, hasta) en MiB; en negativo, contando desde el final.
 type zonaMemoria [2]int64
@@ -199,7 +202,7 @@ func precargarDespertar(ctx context.Context, path string) int64 {
 	}
 	tam := fi.Size()
 	var pedidos int64
-	for _, z := range zonasDespertar {
+	for _, z := range slices.Concat(zonasDespertar, zonasSueltas) {
 		off, hasta := z.limites(tam)
 		for off < hasta {
 			ini, fin := siguientesDatos(f, off, tam)

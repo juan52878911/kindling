@@ -63,8 +63,8 @@ func comprimirEspejos(dir string) {
 }
 
 // descomprimirDespertar reescribe sin comprimir, en el espejo path, lo que el
-// invitado lee al despertar (zonasDespertar): con la caché fría, descomprimirlo
-// alargaba un thaw de 5 a 8 ms. Donde no hay compresión no hace nada.
+// invitado lee casi entero al despertar (zonasDespertar): con la caché fría,
+// descomprimirlo alargaba un thaw de 2 a 4 ms. Cuesta unos 12 MiB por imagen. Donde no hay compresión no hace nada.
 func descomprimirDespertar(ctx context.Context, path string) error {
 	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
