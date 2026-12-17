@@ -422,6 +422,10 @@ func (s *Server) SetBattery(c machine.BatteryConfig) { s.mgr.SetBattery(c) }
 // internal/machine/presion_memoria.go).
 func (s *Server) SetMemPressure(c machine.MemPressureConfig) { s.mgr.SetMemPressure(c) }
 
+// SetIdleReclaim fija el reclamo de la RAM de las máquinas ociosas (ver
+// internal/machine/reclamo_ociosas.go).
+func (s *Server) SetIdleReclaim(c machine.IdleReclaimConfig) { s.mgr.SetIdleReclaim(c) }
+
 func New(socket, root, fcBin, socketUser, runAs string) (*Server, error) {
 	lock, err := bloquearRaiz(root)
 	if err != nil {

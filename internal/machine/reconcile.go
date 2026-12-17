@@ -973,7 +973,9 @@ type previaReadopcion struct {
 // prepararReadopcion hace, fuera de m.mu, la E/S de readoptable para cada VMM
 // vivo cuyo invitado está en pausa sin que la máquina figure en pausa:
 // comprobar el sello del volcado (un digest) y, si no vale, reanudarlo (hasta
-// plazoEstadoVMM por VMM, todos a la vez como estadosVMM). Se salta lo que
+// plazoEstadoVMM por VMM, todos a la vez como estadosVMM). Antes de reanudarlo
+// olvida su DiffBase: el volcado cortado pudo dejar a cero el mapa de sucias,
+// y un diferencial desde el dorado perdería esas páginas. Se salta lo que
 // reconcile no va a reanudar: el VMM que dejó vivo un Freeze
 // (vmmCongeladoEnDisco) y el de un commit cortado (marcaCommitDe). Al
 // arrancar el daemon nadie más cambia las máquinas, así que lo leído aquí
@@ -987,7 +989,7 @@ func (m *Manager) prepararReadopcion(live map[string]int, estados map[string]str
 		memMiB    int
 	}
 	var cands, commits []candidata
-	var sinArrancar []string
+	var sinArrancar, mudas []string
 	m.mu.RLock()
 	for id, pid := range live {
 		mc := m.byID[id]
@@ -1007,6 +1009,9 @@ func (m *Manager) prepararReadopcion(live map[string]int, estados map[string]str
 			sinArrancar = append(sinArrancar, id)
 			continue
 		}
+		if mc != nil && mc.DiffBase != "" && estados[id] == "" {
+			mudas = append(mudas, id)
+		}
 		// Una copia sin entregar no se reanuda: readoptable la para (S3).
 		if mc == nil || estados[id] != "Paused" || mc.State == api.StatePaused || copiaSinEntregar(mc) {
 			continue
@@ -1021,6 +1026,12 @@ func (m *Manager) prepararReadopcion(live map[string]int, estados map[string]str
 	m.mu.RUnlock()
 
 	out := make(map[string]previaReadopcion, len(cands)+len(sinArrancar))
+	// Un VMM que no contesta puede estar volcando aún.
+	for _, id := range mudas {
+		if !existe(filepath.Join(m.dir(id), marcaOK)) {
+			m.olvidarDiffBase(id)
+		}
+	}
 	for _, id := range sinArrancar {
 		dir := m.dir(id)
 		if !existe(filepath.Join(dir, marcaEnCurso)) {
@@ -1038,6 +1049,7 @@ func (m *Manager) prepararReadopcion(live map[string]int, estados map[string]str
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			m.olvidarDiffBase(c.id)
 			ok := m.revertirCommitCortado(c.id, c.dir, c.pid, estados[c.id], c.pausada, c.memMiB)
 			mu.Lock()
 			out[c.id] = previaReadopcion{commitRevertido: ok}
@@ -1058,6 +1070,7 @@ func (m *Manager) prepararReadopcion(live map[string]int, estados map[string]str
 			if existe(filepath.Join(c.dir, marcaOK)) && volcadoValido(c.dir, c.congelada) == nil {
 				p.sellado = true
 			} else {
+				m.olvidarDiffBase(c.id)
 				ctx, cancel := context.WithTimeout(context.Background(), plazoEstadoVMM)
 				p.errReanudar = m.clienteReconcile(c.id, c.pid).Resume(ctx)
 				cancel()
@@ -1249,6 +1262,8 @@ func (m *Manager) vueltaVigilante(ctx context.Context) {
 		// Y la presión de memoria: apretar o congelar ociosas antes de que
 		// jetsam (o el OOM killer) mate VMMs.
 		{"presion", func() { m.vigilarPresion(ctx) }},
+		// Y la RAM que las ociosas no usan.
+		{"ociosas", func() { m.vigilarOciosas(ctx) }},
 	}
 	for _, p := range pasos {
 		panico.Contener("machine.watch: "+p.nombre, func() {

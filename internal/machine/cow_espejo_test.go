@@ -432,6 +432,72 @@ func TestFullHechoAlCongelar(t *testing.T) {
 	}
 }
 
+// Un segundo freeze pone al día la memoria que cargó el thaw, en el mismo
+// fichero; si no es la que cargó ese VMM, o no se puede, no la toca nadie más.
+func TestFullAlDia(t *testing.T) {
+	if _, err := os.Stat(rutaArranque); err != nil || !congelarEnDiff() {
+		t.Skip("solo con freezes en diferencial")
+	}
+	m, _ := managerConAlmacen(t, "c0aa170000000024", "dorado")
+	if _, err := m.Commit(context.Background(), "c0aa170000000024", "dorado", false); err != nil {
+		t.Fatal(err)
+	}
+	m.sueltas.Wait()
+	id := "0123456789abcdef"
+	dir := filepath.Join(m.root, "machines", id)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !sabeDeHuecos(t, dir) || !huecosFiables(filepath.Dir(dir)) {
+		t.Skip("este sistema de ficheros no distingue huecos")
+	}
+	base := filepath.Join(m.snapDir("dorado"), "mem.file")
+	mc := &api.Machine{ID: id, Name: "copia", PID: os.Getpid(), DiffBase: base}
+	escribirPaginas(t, filepath.Join(dir, "mem.file"), nil, paginaDe('D'))
+	ruta := m.materializarFull(context.Background(), mc, dir)
+	enlace := m.fullDeCongelar(mc, dir, base)
+	if enlace == "" {
+		t.Fatal("el thaw no tomó la memoria hecha al congelar")
+	}
+	antes, err := os.Stat(ruta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.apuntarMemoriaCargada(id, mc.PID, m.mirarMemoria(id, enlace))
+
+	_ = os.Remove(filepath.Join(dir, "mem.file"))
+	escribirPaginas(t, filepath.Join(dir, "mem.file"), paginaDe('E'), paginaDe('D'))
+	previa := m.volcadoPrevio(mc, m.dir(id))
+	if previa == nil {
+		t.Fatal("no se apuntó lo que cargó el thaw")
+	}
+	defer previa.f.Close()
+	otra := *previa
+	otra.ruta = base
+	if m.actualizarFull(context.Background(), mc, dir, &otra, []tramo{{0, pagina}}) != "" {
+		t.Error("puso al día una memoria que no es la suya")
+	}
+	if got := m.actualizarFull(context.Background(), mc, dir, previa, []tramo{{0, pagina}}); got != ruta {
+		t.Fatalf("no la puso al día: %q", got)
+	}
+	if fi, err := os.Stat(ruta); err != nil || !os.SameFile(fi, antes) {
+		t.Error("se rehízo en vez de ponerse al día")
+	}
+	if got := leerPaginas(t, ruta, 2); !bytes.Equal(got[0], paginaDe('E')) || !bytes.Equal(got[1], paginaDe('D')) {
+		t.Error("le falta lo escrito desde entonces")
+	}
+	if m.fullDeCongelar(mc, dir, base) == "" {
+		t.Error("el thaw no la toma")
+	}
+
+	// A medias no queda sellada.
+	ctx, cancelar := context.WithCancel(context.Background())
+	cancelar()
+	if m.actualizarFull(ctx, mc, dir, previa, []tramo{{0, pagina}}) != "" || m.fullDeCongelar(mc, dir, base) != "" {
+		t.Error("una memoria a medias quedó sellada")
+	}
+}
+
 // Tras reiniciar el host, la memoria hecha al congelar no vale aunque siga
 // en disco: lo que no llegó a sincronizarse puede faltar. El thaw la rehace.
 // Y si el freeze no puede hacerla, no deja ni memoria ni marca.

@@ -4,8 +4,10 @@ import (
 	"context"
 	"log"
 	"os"
+	"strconv"
 
 	"github.com/juan52878911/kindling/internal/fc"
+	"github.com/juan52878911/kindling/pkg/api"
 )
 
 // Informe de páginas libres del globo (free page reporting).
@@ -13,7 +15,7 @@ import (
 // Con el globo solo, lo que el invitado libera se queda en el host hasta que
 // alguien aprieta (squeeze, el apretón al estar lista, el de antes de volcar).
 // Con el informe, el driver virtio-balloon del invitado avisa de los bloques
-// libres (de 2 MiB en x86 con páginas de 4 KiB, cada ~2 s) y Firecracker los
+// libres (ver ordenInforme, cada ~2 s) y Firecracker los
 // suelta con madvise(DONTNEED), como al inflar: el RSS sigue a lo que el
 // invitado usa sin que nadie tenga que pedirlo. No quita caché de página (eso
 // sigue siendo cosa del apretón), solo lo que el invitado ya dio por libre.
@@ -27,6 +29,42 @@ import (
 // copias de un dorado: en ellas, soltar una página la devuelve a la del
 // mem.file compartido. Solo en Firecracker. KLING_FREE_PAGE_REPORTING=0 lo
 // apaga.
+
+// El tamaño de esos bloques. El del kernel es el de pageblock, 4 MiB con su
+// configuración en x86, y con él casi nada de lo que suelta un invitado llega
+// al host: una sola página en uso en medio de un bloque —un inodo— lo retiene
+// entero. Medido con 256 MiB tras soltar la caché (reclamo_ociosas.go), la RAM
+// propia que queda con bloques de 64, 16, 8 y 4 KiB: postgres 49, 42, 39 y 36
+// MiB; node 12, 8, 7 y 7. Pidiendo y soltando memoria sin parar, el tiempo y la
+// CPU son los mismos con los del kernel que con 4 KiB.
+//
+// El coste está en el host: cada hueco es un mapa más, y Linux da a un proceso
+// vm.max_map_count (65530). Por eso el bloque crece con la RAM del invitado:
+// con los huecos alternos, el peor caso, salen 32768 mapas.
+const (
+	ordenInformeMin = 1  // 8 KiB con páginas de 4 KiB
+	ordenInformeMax = 10 // 4 MiB
+	maxHuecosRAM    = 16384
+)
+
+// ordenInforme es el orden (2^n páginas) para un invitado de memMiB.
+func ordenInforme(memMiB int) int {
+	orden := ordenInformeMin
+	for orden < ordenInformeMax && memMiB<<8>>(orden+1) > maxHuecosRAM {
+		orden++
+	}
+	return orden
+}
+
+// informeBootArg se lo pide al agente del invitado. Nada en macOS: kling-hv
+// cobra cada aviso como un bloque de 2 MiB contra su cuota (INFORME_CUOTA), y
+// muchos pequeños dejarían sin devolver los grandes.
+func informeBootArg(memMiB int) string {
+	if !informePaginasLibres() {
+		return ""
+	}
+	return " " + api.FreePageOrderBootParam + "=" + strconv.Itoa(ordenInforme(memMiB))
+}
 
 // informePaginasLibres dice si se pide el informe de páginas libres.
 func informePaginasLibres() bool {

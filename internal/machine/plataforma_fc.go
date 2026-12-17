@@ -538,6 +538,26 @@ func lanzamientoPlataforma() int { return 0 }
 // memoriaVMM es la memoria de host que ocupa el VMM de una máquina (PSS).
 func memoriaVMM(pid int, sock string) int64 { return pssMiB(pid) }
 
+// memoriaPropiaBase es lo que tiene de propio una máquina que aún no ha hecho
+// nada, según memoriaPropiaMiB.
+const memoriaPropiaBase = 0
+
+// memoriaPropiaMiB es la memoria del VMM pid que no es de ningún fichero (las
+// páginas que su invitado ha escrito) y la que sí: la del dorado, que comparte
+// con las demás copias.
+func memoriaPropiaMiB(pid int) (propia, deFichero int64) {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/smaps_rollup")
+	if err != nil {
+		return 0, 0
+	}
+	propia = fieldKiB(b, "Anonymous:")
+	return propia >> 10, (fieldKiB(b, "Rss:") - propia) >> 10
+}
+
+// vmmDevuelveLibres: Firecracker suelta las páginas de las que avisa el informe
+// de páginas libres (globo_informe.go).
+func vmmDevuelveLibres(string) bool { return informePaginasLibres() }
+
 // rssVMM es el RSS del VMM, la cifra que cae cuando el globo devuelve páginas.
 func rssVMM(pid int, sock string) int { return procRSSMiB(pid) }
 

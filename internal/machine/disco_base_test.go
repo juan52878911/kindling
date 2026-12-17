@@ -42,8 +42,8 @@ func TestCommitFirmaElDiscoBase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Commit: %v", err)
 	}
-	quieroCapa, _ := digest.Tree(capa)
-	quieroBase, _ := digest.Tree(base)
+	quieroCapa, _ := digest.Tree4M(capa)
+	quieroBase, _ := digest.Tree4M(base)
 	if snap.ImageDigest != quieroCapa || snap.BaseDigest != quieroBase {
 		t.Fatalf("digests del disco = %q, %q; quería los de la capa y la base", snap.ImageDigest, snap.BaseDigest)
 	}

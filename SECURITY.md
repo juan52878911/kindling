@@ -1313,7 +1313,9 @@ Qué **no** garantiza:
   cuenta), así que un origen que no se alcance desde ahí no se puede clonar.
 - **La RAM del invitado es memoria del host.** El tmpfs vive en la memoria del proceso
   del VMM; con swap en el host, el sistema operativo podría llevarla a disco. Un host
-  para esto: sin swap o con swap cifrada.
+  para esto: sin swap o con swap cifrada. Las máquinas ociosas solo van a la swap por
+  decisión de kindling si es zram, que no llega a disco (`daemon.idle_reclaim=auto`);
+  con `on`, a la que haya.
 - **El rol es el límite en producción.** La comprobación de solo lectura mira privilegios
   de tabla y `rolsuper`; no ve funciones `SECURITY DEFINER` ni otros caminos de
   escritura. Dale un rol que de verdad solo lea.

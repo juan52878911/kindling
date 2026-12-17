@@ -10,7 +10,7 @@ package machine
 // casan con el disco que ven, y el fallo sale dentro del invitado, lejos de
 // la causa. La firma v2 cubría el NOMBRE de la imagen, no su contenido.
 //
-// Coste: el digest es el de internal/digest.Tree (en paralelo, sin leer los
+// Coste: el digest es el de internal/digest.Tree4M (en paralelo, sin leer los
 // huecos) y se cachea por ruta y huella (tamaño, fecha, inodo y ctime): se hashea
 // una vez por imagen y arranque del daemon, aunque haya cien dorados sobre la
 // misma base. Restaurar paga dos stat.
@@ -116,12 +116,12 @@ type vueloDigest struct {
 	err    error
 }
 
-// digestArbol es digest.Tree; una variable para contar lecturas en las
+// digestArbol es digest.Tree4M; una variable para contar lecturas en las
 // pruebas.
-var digestArbol = digest.Tree
+var digestArbol = digest.Tree4M
 
 // precalentarDiscosBase calcula en segundo plano los digests de las imágenes
-// sobre las que hay dorados (P5), de una en una (digest.Tree ya lee en
+// sobre las que hay dorados (P5), de una en una (digest.Tree4M ya lee en
 // paralelo): el primer run -from tras arrancar el daemon ya no paga leer la
 // imagen entera, y si llega antes, espera a este en vez de leerla otra vez.
 func (m *Manager) precalentarDiscosBase(ctx context.Context) {

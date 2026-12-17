@@ -35,6 +35,10 @@ type GuestResync struct {
 	// que se congeló) o ResyncInstance (una copia de un dorado: run -from,
 	// fork). Los ganchos lo reciben en KLING_RESTORE. Vacío = daemon anterior.
 	Restore string `json:"restore,omitempty"`
+	// Start, en una copia de un snapshot por imagen, es lo mismo que el cuerpo
+	// de POST GuestStartPath: el agente lo aplica al acabar el resync, sin otro
+	// viaje. Un agente anterior lo ignora (ver GuestResyncResult.Started).
+	Start *GuestStart `json:"start,omitempty"`
 }
 
 // Valores de GuestResync.Restore.
@@ -66,6 +70,11 @@ type GuestResyncResult struct {
 	// agente anterior (o sin medir).
 	CriticalUS int64 `json:"critical_us,omitempty"`
 	OriginUS   int64 `json:"origin_us,omitempty"`
+	// Started dice que el agente se quedó con GuestResync.Start y lanza el
+	// servicio. Falso si no lo conoce, si no lo acepta o si la máquina ya
+	// estaba arrancada: el daemon manda entonces el POST GuestStartPath, que
+	// da el porqué.
+	Started bool `json:"started,omitempty"`
 }
 
 // GuestGenerationFile es donde el agente deja, tras cada /resync, cuántas

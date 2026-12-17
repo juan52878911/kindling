@@ -134,8 +134,8 @@ func TestVigiaOverlaysPrimerVistazoNoAdoptaLoInflado(t *testing.T) {
 // cambio de estado (persist) lo despierta y vuelve a su ritmo.
 func TestVigiaOverlaysDuermeSinMaquinas(t *testing.T) {
 	var vueltas atomic.Int32
-	trasVueltaVigiaOverlays = func() { vueltas.Add(1) }
-	t.Cleanup(func() { trasVueltaVigiaOverlays = nil })
+	trasVueltaVigia = func() { vueltas.Add(1) }
+	t.Cleanup(func() { trasVueltaVigia = nil })
 	m := newTestManager(t)
 	m.bus = events.New()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -161,6 +161,38 @@ func TestVigiaOverlaysDuermeSinMaquinas(t *testing.T) {
 	for estadoVigia(m, "nueva") == api.StateRunning {
 		if time.Now().After(limite) {
 			t.Fatal("el aviso de persist no despertó al vigilante")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// El del almacén duerme igual, y con una máquina en marcha vuelve a mirar
+// seguido.
+func TestVigiaAlmacenDuermeSinMaquinas(t *testing.T) {
+	var vueltas atomic.Int32
+	trasVueltaVigia = func() { vueltas.Add(1) }
+	t.Cleanup(func() { trasVueltaVigia = nil })
+	m := newTestManager(t)
+	m.bus = events.New()
+	m.alm = nuevoAlmacenFalso(t, m.root, &almacenFalso{montado: true, libre: 1 << 30})
+	m.alm.montado = true
+	ctx, cancel := context.WithCancel(context.Background())
+	fin := make(chan struct{})
+	go func() { m.vigilarAlmacen(ctx); close(fin) }()
+	defer func() { cancel(); <-fin }() // antes del Cleanup que quita el gancho
+
+	time.Sleep(1500 * time.Millisecond)
+	if n := vueltas.Load(); n != 0 {
+		t.Fatalf("sin máquinas dio %d vuelta(s) en 1,5 s; quería 0", n)
+	}
+	m.addForTest("nueva")
+	m.mu.Lock()
+	m.persist()
+	m.mu.Unlock()
+	limite := time.Now().Add(3 * time.Second)
+	for vueltas.Load() < 5 {
+		if time.Now().After(limite) {
+			t.Fatalf("con una máquina en marcha y 1 GiB libre dio %d vuelta(s) en 3 s", vueltas.Load())
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

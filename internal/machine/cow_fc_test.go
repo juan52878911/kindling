@@ -3,8 +3,10 @@
 package machine
 
 import (
+	"bytes"
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -291,6 +293,41 @@ func TestAlmacenBtrfsDeVerdad(t *testing.T) {
 	// Una segunda instancia de la misma base, también por FICLONE.
 	if _, err := a.clonarInstancia(context.Background(), "d", src, "id2", 1); err != nil {
 		t.Fatal(err)
+	}
+	// Su loop no pasa por la caché de páginas.
+	loop, err := loopDelAlmacen(a.dir, a.img)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join("/sys/block", filepath.Base(loop), "loop", "dio")); err != nil || strings.TrimSpace(string(b)) != "1" {
+		t.Errorf("%s sin E/S directa: %q %v", loop, b, err)
+	}
+	// El espejo de una memoria por imagen va comprimido menos lo que se lee al
+	// despertar, y dice lo mismo que el original.
+	mem := filepath.Join(root, "mem.file")
+	datos := bytes.Repeat([]byte("kindling"), 64<<17)
+	if err := os.WriteFile(mem, datos, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	espejo, err := a.baseMemoria(context.Background(), prefijoImagen+"x", mem, nil)
+	a.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(espejo); err != nil || !bytes.Equal(b, datos) {
+		t.Errorf("el espejo no es igual que el original: %d bytes, %v", len(b), err)
+	}
+	if filefrag, err := exec.LookPath("filefrag"); err == nil {
+		out, err := exec.Command(filefrag, "-v", espejo).CombinedOutput()
+		if err != nil {
+			t.Fatalf("filefrag: %v: %s", err, out)
+		}
+		comprimidos := strings.Count(string(out), "encoded")
+		// zonasDespertar son 31 MiB de los 64; en los bordes sobra algún tramo.
+		if comprimidos == 0 || comprimidos > (len(datos)-30<<20)/(128<<10) {
+			t.Errorf("%d tramos comprimidos:\n%s", comprimidos, out)
+		}
 	}
 	if s := a.info(); s == nil || !s.Mounted || s.FS != "btrfs" || s.SizeMiB == 0 {
 		t.Errorf("info: %+v", s)

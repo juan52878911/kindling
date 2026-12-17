@@ -70,6 +70,61 @@ func TestReconcileReanudaUnVMMEnPausaQueFiguraRunning(t *testing.T) {
 	}
 }
 
+// Un freeze o un commit cortados pudieron volcar ya el diferencial, y con él
+// dejar a cero el mapa de páginas sucias: antes de que el invitado vuelva a
+// correr, su base está olvidada en disco, y el siguiente freeze es completo.
+func TestReconcileOlvidaLaBaseAntesDeReanudarUnVolcadoCortado(t *testing.T) {
+	for _, caso := range []string{"freeze", "commit", "mudo"} {
+		t.Run(caso, func(t *testing.T) {
+			m := newTestManager(t)
+			id := "a7a7000000000021"
+			falso, _ := vmmEnPausaTrasReinicio(t, m, id, api.StateRunning)
+			m.mu.Lock()
+			m.byID[id].DiffBase = "/snapshots/d/mem.file"
+			m.mu.Unlock()
+			if err := m.persistirYa(); err != nil {
+				t.Fatal(err)
+			}
+			switch caso {
+			case "freeze":
+				if err := volcadoEnCurso(m.dir(id)); err != nil {
+					t.Fatal(err)
+				}
+			case "commit":
+				if err := marcarCommitEnCurso(m.dir(id), "dorado", 0, false); err != nil {
+					t.Fatal(err)
+				}
+			case "mudo":
+				falso.ponerEstado("")
+			}
+			enDisco := func() string {
+				b, err := os.ReadFile(m.statePath())
+				if err != nil {
+					t.Error(err)
+				}
+				return string(b)
+			}
+			if !strings.Contains(enDisco(), "/snapshots/d/mem.file") {
+				t.Fatal("el estado de partida no tiene la base")
+			}
+			falso.enGancho(func(metodo, ruta string) {
+				if metodo == http.MethodPatch && ruta == "/vm" && strings.Contains(enDisco(), "/snapshots/d/mem.file") {
+					t.Error("se reanuda con la base aún en disco")
+				}
+			})
+
+			m.reconcile()
+
+			if viva := vivaDe(t, m, id); viva.State != api.StateRunning || viva.DiffBase != "" {
+				t.Fatalf("estado %s, base %q; quería running y sin base", viva.State, viva.DiffBase)
+			}
+			if strings.Contains(enDisco(), "/snapshots/d/mem.file") {
+				t.Error("la base sigue en disco")
+			}
+		})
+	}
+}
+
 // Si la reanudación falla, queda running con la transición freezing y
 // pendiente para el vigilante: el planificador no le enruta nada.
 func TestReconcileSinPoderReanudarLaDejaPendiente(t *testing.T) {

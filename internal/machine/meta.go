@@ -61,7 +61,11 @@ import (
 // daría por manipulada; se niega antes diciendo la versión. Un v4 con firma
 // v2 se re-firma en v3 al arrancar el daemon (MigrarFirmas), con los digests
 // de su imagen si no los tenía, y sube a v5 con meta.json.v4.bak.
-const metaSchema = 5
+//
+// v6: rootfs_digest y mem_digest con hojas de 64 KiB (internal/digest.Tree). Un
+// kling anterior no sabría comprobarlos: se niega antes diciendo la versión. Los
+// de hojas de 4 MiB se siguen comprobando, y al reescribir un v5 no cambian.
+const metaSchema = 6
 
 // ErrDoradoObsoleto es que el dorado se hizo con un VMM que el de ahora no
 // sabe restaurar: hay que rehacerlo.

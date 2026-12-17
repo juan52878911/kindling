@@ -329,7 +329,9 @@ func (m *Manager) commit(ctx context.Context, ref, name string, replace bool, co
 	// limpieza. Si devuelve error, la plantilla no era recuperable y ya quedó
 	// marcada fallida.
 	var avisosCommit []string
+	esperarOlvido := func() {}
 	restaurarPlantilla := func() error {
+		esperarOlvido()
 		if reapuntado {
 			if err := lento.PatchDrive(limpio, "overlay", ownOverlay); err != nil {
 				// No se reanuda: correría escribiendo en el overlay dorado, que
@@ -528,7 +530,15 @@ func (m *Manager) commit(ctx context.Context, ref, name string, replace bool, co
 	// ser "desde el dorado" (diff_volcado.go). Se olvida ANTES de pedirlo, y
 	// no solo si el commit sale bien: falle lo que falle a partir de aquí, la
 	// plantilla se reanuda con el mapa ya reiniciado.
-	m.olvidarDiffBase(mc.ID)
+	previa := m.volcadoPrevio(mc, dir)
+	conSeguimiento := previa != nil
+	if conSeguimiento {
+		defer previa.f.Close()
+	}
+	var vivos []tramo
+	// Se escribe mientras vuelca, y restaurarPlantilla la espera.
+	esperarOlvido = enParalelo(func() { m.olvidarDiffBase(mc.ID) })
+	m.memoriaCargada.Delete(mc.ID)
 	// En macOS el VMM, confinado, no escribe en snapshots/: vuelca en el
 	// directorio de su máquina y el daemon lo clona a su sitio
 	// (publicar_volcado.go).
@@ -539,8 +549,18 @@ func (m *Manager) commit(ctx context.Context, ref, name string, replace bool, co
 		quitarVolcadoTemporal(mdir)
 		defer quitarVolcadoTemporal(mdir)
 	}
-	if err := lento.Snapshot(ctx, volSnap, volMem); err != nil {
-		return nil, err
+	if previa != nil {
+		if err := lento.SnapshotDiff(ctx, volSnap, volMem); err != nil {
+			log.Printf("commit %s: couldn't dump only what changed, dumping all its memory: %v", mc.Name, err)
+			previa = nil
+		} else {
+			vivos = previa.vivos()
+		}
+	}
+	if previa == nil {
+		if err := volcarEntera(ctx, lento, mc.PID, volSnap, volMem); err != nil {
+			return nil, err
+		}
 	}
 	if volSnap != snapPath {
 		mdir := m.dir(mc.ID)
@@ -581,7 +601,23 @@ func (m *Manager) commit(ctx context.Context, ref, name string, replace bool, co
 	// Con limpio: el volcado ya está completo y la plantilla reanudada, y un
 	// cliente que se desconecte aquí tiraba un dorado entero por un perforado
 	// cortado.
-	//
+	var previas *digest.Leaves
+	var cambios []digest.Range
+	if previa != nil {
+		diff := filepath.Join(filepath.Dir(memPath), memDiff)
+		if err := os.Rename(memPath, diff); err != nil {
+			return nil, err
+		}
+		if previas = m.hojasMem.de(previa.digest); previas != nil {
+			if cambios = cambiosDesde(diff, vivos); cambios == nil {
+				previas = nil
+			}
+		}
+		if err := armarMemoria(limpio, previa.f, vivos, diff, memPath); err != nil {
+			return nil, fmt.Errorf("putting the memory together: %w", err)
+		}
+		t.marca("assemble")
+	}
 	// Un dorado perfora y hashea su memoria en un solo pase (paseUnico,
 	// C9-02): el digest es el mismo que daban fallocate y digest.Tree. El
 	// temporal de un fork no graba digest de memoria (ver abajo): solo
@@ -593,10 +629,12 @@ func (m *Manager) commit(ctx context.Context, ref, name string, replace bool, co
 		}
 		t.marca("holes")
 	} else {
-		var err error
-		if memDigest, err = paseUnico(limpio, memPath); err != nil {
+		hojas, err := paseUnico(limpio, memPath, previas, cambios)
+		if err != nil {
 			return nil, fmt.Errorf("punching holes in and hashing the memory dump: %w", err)
 		}
+		memDigest = hojas.Digest()
+		m.hojasMem.apuntar(memDigest, hojas)
 		t.marca("pass")
 	}
 
@@ -753,6 +791,11 @@ func (m *Manager) commit(ctx context.Context, ref, name string, replace bool, co
 	// pudo dejar cacheado con el mismo nombre (M-08, M-12).
 	m.invalidateSnapCache(name)
 	hecho = true
+	if conSeguimiento && !deFork {
+		c := m.mirarMemoria(mc.ID, memPath)
+		c.mapeada, c.digest = false, memDigest
+		m.apuntarMemoriaCargada(mc.ID, mc.PID, c)
+	}
 	// Los digests se acaban de calcular sobre estos mismos ficheros: la
 	// primera restauración no tiene que volver a leerlos (1,4 s medidos en la
 	// de un fork). Tras reiniciar el daemon se verifican otra vez, como
@@ -884,7 +927,7 @@ func (m *Manager) loadSnapshotCached(name string) (*api.Snapshot, int64, error) 
 	if err != nil {
 		return nil, 0, err
 	}
-	disco := diskUsage(dir)
+	disco := m.discoSnapshot(name)
 
 	m.mu.Lock()
 	if m.snapCache == nil {
@@ -1039,7 +1082,7 @@ func (m *Manager) verifyIntegrity(snap *api.Snapshot, snapDir string) error {
 		if chk.want == "" {
 			continue
 		}
-		got, ok, err := digest.Matches(filepath.Join(snapDir, chk.file), chk.want)
+		got, hojas, ok, err := digest.MatchesLeaves(filepath.Join(snapDir, chk.file), chk.want)
 		if err != nil {
 			return fmt.Errorf("couldn't read %s to verify its integrity: %w", chk.file, err)
 		}
@@ -1047,6 +1090,9 @@ func (m *Manager) verifyIntegrity(snap *api.Snapshot, snapDir string) error {
 			return marcado(errCorrupto, "snapshot %q is corrupt: %s doesn't match what was frozen "+
 				"(sha256 expected %s…, found %s…). Reimport it with `kling mcp import %s -force`",
 				snap.Name, chk.file, digestCorto(chk.want), digestCorto(got), snap.Name)
+		}
+		if chk.file == "mem.file" {
+			m.hojasMem.apuntar(got, hojas)
 		}
 	}
 	if trasHashearIntegridad != nil {
@@ -1939,17 +1985,9 @@ func (m *Manager) runFromUna(ctx context.Context, req api.RunRequest, ai *arranq
 		// que va a abrir tiene que estar replicado dentro del jail EN SU RUTA
 		// ABSOLUTA, porque LoadSnapshot abre cada drive con el path que quedó
 		// grabado —comprobado en el laboratorio—.
-		pid, sock, enCg, err = m.spawnJailed(id, netcfg, cg)
-		if err != nil {
-			return abortar(err)
-		}
-		c = fc.New(sock)
-		if err := m.waitSocket(ctx, c, id, pid); err != nil {
-			return abortar(err)
-		}
-		// Poblar el jail entre el arranque de jailer y la carga: el snapshot y
-		// sus discos, el rootfs base, el overlay dorado (que el snapshot abre) y
-		// la copia propia, más los volúmenes.
+		//
+		// Lo que va dentro: el snapshot y sus discos, el rootfs base, el overlay
+		// dorado (que el snapshot abre) y la copia propia, más los volúmenes.
 		volPaths := make([]string, len(vols))
 		for i, v := range vols {
 			volPaths[i] = v.path
@@ -1975,15 +2013,32 @@ func (m *Manager) runFromUna(ctx context.Context, req api.RunRequest, ai *arranq
 			imgLayer,
 			overlay,
 		}, volPaths...)
-		if err := m.prepareJail(id, toLink...); err != nil {
-			return abortar(err)
-		}
 		// El snapshot grabó la ruta del overlay DEL DORADO, y Firecracker la abre
 		// en lectura y escritura al cargarlo, antes de que el PATCH de abajo la
 		// cambie por la de esta instancia. En esa ruta, dentro del jail, va la
 		// copia propia de la instancia (mismo contenido): el dorado, que es de
 		// root y de solo lectura para el VMM, no se le expone nunca.
-		if err := m.linkComo(id, filepath.Join(snapDir, "overlay.ext4"), overlay); err != nil {
+		if espejo := m.memoriaUnica(req.From); espejo != "" {
+			precargarEnFondo(ctx, espejo, precargarDespertar)
+		}
+		unica := ""
+		pid, sock, enCg, err = m.spawnJailed(id, netcfg, cg, func() (err error) {
+			if err := m.prepareJail(id, toLink...); err != nil {
+				return err
+			}
+			if unica, err = m.prepararUnica(id, req.From); err != nil {
+				return err
+			}
+			return m.linkComo(id, filepath.Join(snapDir, "overlay.ext4"), overlay)
+		})
+		if err != nil {
+			return abortar(err)
+		}
+		c = fc.New(sock)
+		if err := m.waitSocket(ctx, c, id, pid); err != nil {
+			return abortar(err)
+		}
+		if err := m.montarUnica(id, pid, unica); err != nil {
 			return abortar(err)
 		}
 	} else {
@@ -2028,10 +2083,7 @@ func (m *Manager) runFromUna(ctx context.Context, req api.RunRequest, ai *arranq
 	// entera (F-01).
 	// Con seguimiento de páginas sucias si la copia se va a congelar en
 	// diferencial (diff_volcado.go): solo lo que escriba desde el dorado.
-	// No la de un snapshot por imagen: su volcado no debe depender de una
-	// caché que el daemon poda (ni de un campo, ImageSnapshot, que un kling
-	// anterior no conoce).
-	enDiff := cargarConSeguimiento(ai != nil, req.OnTTL)
+	enDiff := cargarConSeguimiento(ai != nil, m.cow.actual())
 	// macOS: las rutas del daemon, para que el VMM no abra las del snap.file
 	// (reapuntar.go). En Linux, nil.
 	rp, rerr := m.reapuntarDe(ctx, c, pid, func() (*fc.Repoint, error) {
@@ -2143,32 +2195,41 @@ func (m *Manager) runFromUna(ctx context.Context, req api.RunRequest, ai *arranq
 	// Si el agente debía contestar y no lo hace, la copia no se entrega
 	// (resyncCopia): se quedaría con el reloj y el CSPRNG del dorado.
 	//
-	// Un snapshot por imagen habla dos veces con el agente (resync y start):
-	// por la misma conexión, que se cierra al acabar (clienteDeOperacion).
+	// En un snapshot por imagen el resync lleva también lo de ESTA máquina y
+	// el agente lanza el servicio al acabarlo. Si no pudo ser (un agente
+	// anterior, un entorno que no cabe) va en otra petición, por la misma
+	// conexión, que se cierra al acabar (clienteDeOperacion).
 	ctxAgente := ctx
+	var arranque *api.GuestStart
 	if ai != nil {
+		arranque = &api.GuestStart{Env: ai.env, Cmd: ai.comando, Token: id}
 		var cerrar func()
 		ctxAgente, cerrar = clienteDeOperacion(ctx)
 		defer cerrar()
 	}
-	resync, err := m.resyncCopia(ctxAgente, id, snap, pid)
+	resync, err := m.resyncCopia(ctxAgente, id, snap, pid, arranque)
 	if err != nil {
-		// El diagnóstico (otra goroutine) necesita el VMM vivo.
-		esperarDiagnostico(resync.diag)
+		// El diagnóstico (otra goroutine) necesita el VMM vivo. Si el resync
+		// llevaba el arranque no se le espera: el servicio podría estar
+		// corriendo ya, y otra copia lo va a lanzar.
+		if arranque == nil {
+			esperarDiagnostico(resync.diag)
+		}
 		log.Printf("%s: discarding the copy %s of snapshot %s (%v)", mc.Name, shortID(id), req.From, err)
 		return m.descartarCopia(id, soltarCiclo, abortar, fmt.Errorf("snapshot %s: %w", req.From, err))
 	}
 	fases.marca(fcResync)
-	// Un snapshot por imagen: ya resincronizada, lo de ESTA máquina, y el
-	// agente lanza el servicio. Sin resync no: sus procesos nacerían con el
-	// CSPRNG de la plantilla.
+	// Sin resync no se lanza el servicio: sus procesos nacerían con el CSPRNG
+	// de la plantilla.
 	if ai != nil {
 		if !resync.ok {
 			return m.descartarCopia(id, soltarCiclo, abortar,
 				fmt.Errorf("image snapshot %s: the guest agent did not resync after the restore", req.From))
 		}
-		if err := m.entregarMaquina(ctxAgente, id, ai); err != nil {
-			return abortar(fmt.Errorf("image snapshot %s: %w", req.From, err))
+		if !resync.arrancada {
+			if err := m.entregarMaquina(ctxAgente, id, arranque); err != nil {
+				return abortar(fmt.Errorf("image snapshot %s: %w", req.From, err))
+			}
 		}
 		fases.marca(fcStart)
 	}
@@ -2219,6 +2280,9 @@ func (m *Manager) runFromUna(ctx context.Context, req api.RunRequest, ai *arranq
 	mc.MemShared = restaurarComparteMemoria
 	if enDiff {
 		mc.DiffBase = filepath.Join(snapDir, "mem.file")
+		c := m.mirarMemoria(id, mc.DiffBase)
+		c.digest = snap.MemDigest
+		m.apuntarMemoriaCargada(id, pid, c)
 	}
 	m.socket[id] = sock
 	m.persist()
@@ -2243,6 +2307,7 @@ func (m *Manager) runFromUna(ctx context.Context, req api.RunRequest, ai *arranq
 	}
 	// El desglose queda en la máquina y en /metrics en TODAS las creaciones,
 	// no solo en las de un snapshot por imagen.
+	m.precargarUnica(req.From)
 	creacion := fases.cerrar()
 	tel.creacion(creacion)
 	m.mu.Lock()

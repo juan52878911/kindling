@@ -142,6 +142,24 @@ func TestSnapshotImagenPrepNoLlevaNadaDeLaMaquina(t *testing.T) {
 	}
 }
 
+// La lectura previa engorda el snapshot: solo se pide si su memoria se guarda
+// una vez. Sin almacén (o con jailer bloqueado, o tras no poder montar), no.
+func TestSnapshotImagenLecturaPreviaSoloConUnaCopia(t *testing.T) {
+	lee := " " + api.ImageSnapshotPreloadParam + "=1"
+	if got := imgSnapBootArg(false, true); got != "" {
+		t.Errorf("una máquina normal lleva %q", got)
+	}
+	if got := imgSnapBootArg(true, false); got == "" || strings.Contains(got, lee) {
+		t.Errorf("sin copia única: %q", got)
+	}
+	if got := imgSnapBootArg(true, true); !strings.Contains(got, lee) {
+		t.Errorf("con copia única: %q", got)
+	}
+	if managerConImagen(t, "img").puedeUnica() {
+		t.Error("sin almacén no hay copia única")
+	}
+}
+
 // Y la otra mitad: commit vuelve a mirarlo con el cerrojo tomado, por si a
 // la máquina de preparación le llegó algo entre medias.
 func TestSnapshotImagenComprobarPrep(t *testing.T) {
@@ -295,7 +313,7 @@ func TestSnapshotImagenEntregaLoDeLaMaquina(t *testing.T) {
 	mc.Forwards = map[string]string{"8080": u.Host}
 	m.mu.Unlock()
 
-	ai := &arranqueImagen{env: map[string]string{"PASSWORD": "s3cr3t"}, comando: &api.MachineCmd{Cmd: []string{"--port", "9"}}}
+	ai := &api.GuestStart{Env: map[string]string{"PASSWORD": "s3cr3t"}, Cmd: &api.MachineCmd{Cmd: []string{"--port", "9"}}}
 	if err := m.entregarMaquina(context.Background(), "copia", ai); err != nil {
 		t.Fatal(err)
 	}
@@ -400,9 +418,15 @@ func TestSnapshotImagenGestion(t *testing.T) {
 	if l := m.SnapshotsImagen(); len(l) != 1 || l[0].Name != viejo {
 		t.Fatalf("tras el barrido: %+v (solo debía quedar el que tiene copia)", l)
 	}
-	// image rm se niega mientras la copia viva lo use; sin ella, se lo lleva.
-	if err := m.borrarSnapshotsImagenDe("img"); err == nil {
-		t.Fatal("borró un snapshot por imagen con una copia viva")
+	// image rm se niega mientras lo use una copia, también congelada: su
+	// volcado diferencial sale de él. Sin ella, se lo lleva.
+	for _, st := range []api.State{api.StateRunning, api.StatePaused, api.StateWarm} {
+		m.mu.Lock()
+		mc.State = st
+		m.mu.Unlock()
+		if err := m.borrarSnapshotsImagenDe("img"); err == nil {
+			t.Fatalf("borró un snapshot por imagen con una copia %s", st)
+		}
 	}
 	m.mu.Lock()
 	mc.State = api.StateStopped

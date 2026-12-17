@@ -9,10 +9,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
+
+	"github.com/juan52878911/kindling/pkg/lazyre"
 )
 
 // EL SERVICIO DEL PUENTE (com.kindling.bridge).
@@ -99,7 +100,7 @@ func programaDePlist(b []byte) (string, error) {
 }
 
 // reUltimaSalida saca el código de `launchctl print` ("last exit code = 78").
-var reUltimaSalida = regexp.MustCompile(`last exit code = (-?\d+)`)
+var reUltimaSalida = lazyre.New(`last exit code = (-?\d+)`)
 
 // ultimaSalidaPuente pregunta a launchd cómo salió el servicio; "" si no lo
 // conoce o si está corriendo. Solo lee.
@@ -108,8 +109,8 @@ func ultimaSalidaPuente() string {
 	if err != nil || strings.Contains(string(out), "state = running") {
 		return ""
 	}
-	if m := reUltimaSalida.FindSubmatch(out); m != nil {
-		return string(m[1])
+	if m := reUltimaSalida.FindStringSubmatch(string(out)); m != nil {
+		return m[1]
 	}
 	return ""
 }

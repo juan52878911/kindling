@@ -13,12 +13,11 @@ import (
 	"github.com/juan52878911/kindling/pkg/api"
 )
 
-// La muerte del VMM va en paralelo con el perforado y la precarga, pero el
-// sello no puede adelantarla: si el daemon muriese con el volcado sellado y
-// el VMM vivo sin apuntar, reconcile lo readoptaría como running. Con un VMM
-// que tarda en morir, el sello no aparece hasta que la muerte se resuelve, y
-// el que sobrevive al plazo queda apuntado antes de sellar.
-func TestFreezeNoSellaAntesDeResolverLaMuerteDelVMM(t *testing.T) {
+// El VMM no se mata hasta que su volcado está sellado y él apuntado: si el
+// daemon muere antes, reconcile lo reanuda, y si muere después, la máquina
+// queda warm. Al revés, una muerte del daemon entre las dos cosas perdía la
+// RAM. El que sobrevive al plazo sigue apuntado.
+func TestFreezeSellaAntesDeMatarElVMM(t *testing.T) {
 	m := newTestManager(t)
 	m.bus = events.New()
 	t.Setenv("KLING_MIN_FREE_DISK_MIB", "0")
@@ -69,15 +68,10 @@ func TestFreezeNoSellaAntesDeResolverLaMuerteDelVMM(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("Freeze no llegó a matar el VMM")
 	}
-	// Con la muerte en vilo, el resto del freeze tiene de sobra para sellar
-	// si no la esperase.
-	hasta := time.Now().Add(300 * time.Millisecond)
-	for time.Now().Before(hasta) {
-		if _, err := os.Stat(filepath.Join(dir, marcaOK)); err == nil {
-			close(soltar)
-			t.Fatal("el volcado quedó sellado con el VMM aún sin morir ni apuntar")
+	for _, f := range []string{marcaOK, ficheroVMMCongelado} {
+		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
+			t.Errorf("se mata el VMM sin %s en disco: %v", f, err)
 		}
-		time.Sleep(5 * time.Millisecond)
 	}
 	close(soltar)
 	if err := <-hecho; err != nil {
@@ -101,8 +95,7 @@ func TestFreezeNoSellaAntesDeResolverLaMuerteDelVMM(t *testing.T) {
 	}
 }
 
-// Un pánico al matar el VMM sale por Freeze, como cuando iba en serie, y no
-// tumba el proceso entero por ocurrir en otra goroutine.
+// Un pánico al matar el VMM sale por Freeze, y el VMM queda apuntado.
 func TestFreezePanicoAlMatarSalePorFreeze(t *testing.T) {
 	m := newTestManager(t)
 	m.bus = events.New()
@@ -138,8 +131,9 @@ func TestFreezePanicoAlMatarSalePorFreeze(t *testing.T) {
 		if r := recover(); r != "señal rota" {
 			t.Fatalf("recover = %v, quería el pánico de la señal", r)
 		}
-		if _, err := os.Stat(filepath.Join(dir, marcaOK)); err == nil {
-			t.Error("quedó sellado un volcado cuyo VMM no se llegó a matar")
+		// Su volcado ya está sellado: un reinicio no puede readoptarlo.
+		if _, err := os.Stat(filepath.Join(dir, ficheroVMMCongelado)); err != nil {
+			t.Errorf("el VMM que no se llegó a matar no quedó apuntado: %v", err)
 		}
 	}()
 	_, _ = m.Freeze(context.Background(), id)

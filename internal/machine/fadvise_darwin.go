@@ -11,3 +11,8 @@ func dropCache(path string) {}
 // volcado crudo de la RAM con páginas a cero (perforarHuecos tampoco hace
 // nada), y paseUnico se queda en digest.Tree.
 var perforarRango func(f *os.File, off, n int64) error
+
+// lecturaAsincrona: en macOS no se pide nada por adelantado sin esperar.
+const lecturaAsincrona = false
+
+func pedirLectura(*os.File, int64, int64) {}

@@ -113,23 +113,41 @@ func (v *vigia) espera() time.Duration {
 	return min(max(d, vigiaAlmacenMin), vigiaAlmacenMax)
 }
 
-// vigilarAlmacen es el bucle del vigilante del almacén (ver arriba).
+// vigilarAlmacen es el bucle del vigilante del almacén (ver arriba). Sin
+// máquinas en marcha ni pausadas nadie escribe en él ni hay a quién reanudar:
+// duerme hasta que persist avisa, como vigilarOverlays. Con un almacén de
+// 2 GiB eran 11 vueltas por segundo en un host en reposo.
 func (m *Manager) vigilarAlmacen(ctx context.Context) {
 	if m.alm == nil {
 		m.vigilarOverlays(ctx)
 		return
 	}
+	aviso := m.canalVigiaOverlays()
 	v := &vigia{}
 	espera := vigiaAlmacenMax
 	for {
+		despertar := (chan struct{})(nil)
+		if !m.hayQueVigilarOverlays() {
+			// Lo medido antes de dormir no vale al despertar: ni la tasa ni
+			// desde cuándo hay sitio para reanudar.
+			*v = vigia{lleno: v.lleno}
+			espera, despertar = vigiaOverlaysReposo, aviso
+		}
+		t := time.NewTimer(espera)
 		select {
 		case <-ctx.Done():
+			t.Stop()
 			return
-		case <-time.After(espera):
-			espera = vigiaAlmacenMax
-			if m.vueltaVigiaAlmacen(ctx, v) {
-				espera = v.espera()
-			}
+		case <-despertar:
+			t.Stop()
+		case <-t.C:
+		}
+		espera = vigiaAlmacenMax
+		if m.vueltaVigiaAlmacen(ctx, v) {
+			espera = v.espera()
+		}
+		if trasVueltaVigia != nil {
+			trasVueltaVigia()
 		}
 	}
 }
@@ -182,8 +200,7 @@ func (m *Manager) vueltaVigiaAlmacen(ctx context.Context, v *vigia) bool {
 // contiene dice si el overlay de la máquina id vive en el almacén: su
 // machines/<id>/overlay.ext4 es un enlace que apunta dentro de a.dir.
 func (a *almacenCoW) contiene(id string) bool {
-	dest, err := os.Readlink(filepath.Join(a.root, "machines", id, "overlay.ext4"))
-	return err == nil && strings.HasPrefix(filepath.Clean(dest), a.dir+string(filepath.Separator))
+	return a.enlaza(filepath.Join(a.root, "machines", id, "overlay.ext4"))
 }
 
 // comprobarAlmacenPara dice si la máquina id puede despertarse: si su overlay
@@ -354,15 +371,15 @@ func (m *Manager) vigilarOverlays(ctx context.Context) {
 		case <-t.C:
 		}
 		m.vueltaVigiaOverlays()
-		if trasVueltaVigiaOverlays != nil {
-			trasVueltaVigiaOverlays()
+		if trasVueltaVigia != nil {
+			trasVueltaVigia()
 		}
 	}
 }
 
-// trasVueltaVigiaOverlays, si no es nil, corre tras cada vuelta del bucle de
-// vigilarOverlays. Solo para los tests.
-var trasVueltaVigiaOverlays func()
+// trasVueltaVigia, si no es nil, corre tras cada vuelta del bucle de
+// vigilarAlmacen o vigilarOverlays. Solo para los tests.
+var trasVueltaVigia func()
 
 // hayQueVigilarOverlays dice si hay alguna máquina en marcha o pausada (las
 // que mira vueltaVigiaOverlays).

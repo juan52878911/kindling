@@ -144,6 +144,65 @@ func TestVolcadoComprimidoIdaYVuelta(t *testing.T) {
 	}
 }
 
+// descomprimirVolcado es la descompresión entera, sin nada en paralelo.
+func descomprimirVolcado(ctx context.Context, dir string, c *comprimido, memBytes int64) error {
+	d, err := empezarDescompresion(ctx, dir, c, memBytes)
+	if err != nil {
+		return err
+	}
+	return d.esperar()
+}
+
+// La identidad que se apunta para el siguiente freeze es la del fichero ya
+// entero: con la de cuando se creó, volcadoPrevio lo daría por cambiado.
+func TestDescompresionDaElFicheroAcabado(t *testing.T) {
+	dir := t.TempDir()
+	volcadoDePrueba(t, dir)
+	sl := comprimirEnDir(t, dir)
+	d, err := empezarDescompresion(context.Background(), dir, sl.Comprimido, sl.MemBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.esperar(); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Lstat(filepath.Join(dir, "mem.file"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(fi, d.fi) || !fi.ModTime().Equal(d.fi.ModTime()) || fi.Size() != d.fi.Size() {
+		t.Fatalf("apuntado %v %d, en disco %v %d", d.fi.ModTime(), d.fi.Size(), fi.ModTime(), fi.Size())
+	}
+	d.cortar() // ya acabada: no la toca
+	if fi, err := os.Lstat(filepath.Join(dir, "mem.file")); err != nil || fi.Size() != sl.MemBytes {
+		t.Fatalf("cortar una acabada la estropeó: %v", err)
+	}
+}
+
+// Un thaw que falla a medias la corta: al volver de cortar nadie escribe ya,
+// el mem.file está vacío y mem.lz4 sigue valiendo para el siguiente.
+func TestDescompresionCortada(t *testing.T) {
+	dir := t.TempDir()
+	volcadoDePrueba(t, dir)
+	sl := comprimirEnDir(t, dir)
+	ctx, cancelar := context.WithCancel(context.Background())
+	cancelar()
+	d, err := empezarDescompresion(ctx, dir, sl.Comprimido, sl.MemBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.cortar()
+	if err := d.esperar(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, se esperaba context.Canceled", err)
+	}
+	if fi, err := os.Lstat(filepath.Join(dir, "mem.file")); err != nil || fi.Size() != 0 {
+		t.Fatalf("mem.file a medias: %v %v", fi, err)
+	}
+	if err := descomprimirVolcado(context.Background(), dir, sl.Comprimido, sl.MemBytes); err != nil {
+		t.Fatalf("después de cortarla: %v", err)
+	}
+}
+
 // Un mem.lz4 dañado en cualquier byte no despierta: cada cambio sale como
 // errVolcadoIncompleto y no deja ni mem.file ni temporales.
 func TestDescomprimirRechazaCualquierDaño(t *testing.T) {

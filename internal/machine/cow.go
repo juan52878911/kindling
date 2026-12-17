@@ -537,6 +537,10 @@ type almacenCoW struct {
 	// instancia de una máquina que no está viva es un residuo y se reemplaza.
 	viva func(id string) bool
 
+	// adelantadas: los directorios hechos por adelantarInstancia que aún no
+	// tienen overlay, con la cuota que había al hacerlos.
+	adelantadas map[string]string
+
 	montado  bool
 	errFatal error // la preparación falló: no se reintenta hasta reiniciar
 	errFS    error // no hay sistema de ficheros para crear el almacén (fsDelAlmacen)
@@ -562,6 +566,9 @@ type almacenCoW struct {
 	reconfigurar func(fs string)
 	desmontar    func(dir string) error
 	agrandar     func(ctx context.Context, img, dir string, bytes int64) error
+
+	// directo quita al loop del almacén su caché (cow_fc.go). nil en un test.
+	directo func(dir, img string) error
 
 	// Cuota por instancia (cow_cuota.go). Todas nil en un test o sin las
 	// herramientas: el almacén funciona igual, sin cuota.
@@ -605,6 +612,26 @@ func (a *almacenCoW) mkdirInstancia(d string) error {
 		return a.crearDir(d)
 	}
 	return os.Mkdir(d, 0o700)
+}
+
+// adelantarInstancia crea el directorio de una instancia antes de que haya
+// nada que clonar en él: el bind de un jail lo necesita al lanzar el VMM
+// (vmm_espera.go). clonarInstancia lo usa tal cual.
+func (a *almacenCoW) adelantarInstancia(id string) (os.FileInfo, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.montado {
+		return nil, errAlmacenNoDisponible
+	}
+	d := a.dirInstancia(id)
+	if err := a.mkdirInstancia(d); err != nil {
+		return nil, err
+	}
+	if a.adelantadas == nil {
+		a.adelantadas = map[string]string{}
+	}
+	a.adelantadas[id] = a.cuota
+	return os.Stat(d)
 }
 
 // rmdirInstancia borra el directorio de una instancia, sea un directorio o un
@@ -728,21 +755,30 @@ func (a *almacenCoW) montarSiExiste(ctx context.Context) {
 	}
 }
 
-// enUso dice si alguna máquina tiene su overlay en el almacén: su
-// machines/<id>/overlay.ext4 es un enlace que apunta dentro de a.dir. Ante la
-// duda (no se puede leer machines/), sí.
+// enUso dice si alguna máquina necesita el almacén: su disco o su volcado son
+// enlaces a él, o su volcado va sobre la memoria de un snapshot por imagen que
+// solo está ahí (cow_unica.go). Ante la duda (no se puede leer machines/), sí.
 func (a *almacenCoW) enUso() bool {
 	entradas, err := os.ReadDir(filepath.Join(a.root, "machines"))
 	if err != nil {
 		return !os.IsNotExist(err)
 	}
 	for _, e := range entradas {
-		dest, err := os.Readlink(filepath.Join(a.root, "machines", e.Name(), "overlay.ext4"))
-		if err == nil && strings.HasPrefix(filepath.Clean(dest), a.dir+string(filepath.Separator)) {
+		dir := filepath.Join(a.root, "machines", e.Name())
+		if a.enlaza(filepath.Join(dir, "overlay.ext4")) || a.enlaza(filepath.Join(dir, "mem.file")) {
+			return true
+		}
+		if base := leerSello(dir).DiffBase; base != "" && a.enlaza(base) {
 			return true
 		}
 	}
 	return false
+}
+
+// enlaza dice si ruta es un enlace a algo del almacén, esté montado o no.
+func (a *almacenCoW) enlaza(ruta string) bool {
+	dest, err := os.Readlink(ruta)
+	return err == nil && strings.HasPrefix(filepath.Clean(dest), a.dir+string(filepath.Separator))
 }
 
 // desechar desmonta (si está montado) y borra la imagen del almacén. Solo
@@ -882,6 +918,11 @@ func (a *almacenCoW) asegurarMontado(ctx context.Context) error {
 	}
 	if err := a.disponer(); err != nil {
 		return err
+	}
+	if a.directo != nil {
+		if err := a.directo(a.dir, a.img); err != nil {
+			log.Printf("copy-on-write store %s: its loop device keeps going through the page cache: %v", a.dir, err)
+		}
 	}
 	a.cuota = ""
 	if a.detectarCuota != nil {
@@ -1104,12 +1145,17 @@ func (a *almacenCoW) clonarInstancia(ctx context.Context, snap, src, id string, 
 	base, err := a.base(ctx, snap, src)
 	// Los hooks y la cuota solo cambian con a.mu (reconfigurar): se leen aquí.
 	clonar, limitar, cuota, priv := a.clonar, a.limitar, a.cuota, a.priv
+	conCuota, hay := a.adelantadas[id]
+	adelantada := hay && conCuota == cuota
+	delete(a.adelantadas, id)
 	a.mu.Unlock()
 	if err != nil {
 		return "", err
 	}
 	d := a.dirInstancia(id)
-	if err := a.mkdirInstancia(d); err != nil {
+	if adelantada {
+		// Ya está hecho, vacío y con la misma clase de cuota.
+	} else if err := a.mkdirInstancia(d); err != nil {
 		if !errors.Is(err, os.ErrExist) || a.viva == nil || a.viva(id) {
 			return "", err
 		}
@@ -1203,6 +1249,7 @@ func (a *almacenCoW) borrarInstancia(id string) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	delete(a.adelantadas, id)
 	if !a.montado {
 		return // nunca se borra en el directorio de montaje vacío de la raíz
 	}
@@ -1247,12 +1294,21 @@ func (a *almacenCoW) barrer(viva func(id string) bool, overlayDorado, memoriaDor
 			continue
 		}
 		vigente := claveBase(fi) + ".ext4"
-		vigenteMem := ""
-		if fm, err := os.Stat(memoriaDorado(e.Name())); err == nil {
+		// Sin saber cuál es la buena (memoria sin leer, o un enlace que no se
+		// reconoce) no se toca ninguna: puede ser la única copia.
+		vigenteMem, conocida := "", true
+		if unico := a.espejoUnico(e.Name(), memoriaDorado(e.Name())); unico != "" {
+			vigenteMem = filepath.Base(unico)
+		} else if fm, err := os.Lstat(memoriaDorado(e.Name())); err == nil && fm.Mode().IsRegular() {
 			vigenteMem = claveBase(fm) + sufijoBaseMemoria
+		} else if !os.IsNotExist(err) {
+			conocida = false
 		}
 		hijos, _ := os.ReadDir(dir)
 		for _, h := range hijos {
+			if !conocida && strings.HasSuffix(h.Name(), sufijoBaseMemoria) {
+				continue
+			}
 			if h.Name() != vigente && h.Name() != vigenteMem && !a.espejoEnCurso(dir, h.Name()) {
 				_ = os.Remove(filepath.Join(dir, h.Name()))
 			}

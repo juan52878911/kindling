@@ -26,6 +26,11 @@ const (
 	mfLimit   = 12 // ningún match empieza en los últimos 12 bytes
 	hashLog   = 14
 	maxOffset = 65535
+	// minUtil es la repetición más corta que Compress emite. El formato las
+	// admite desde minMatch, pero las de 4 a 7 bytes son casi la mitad de las
+	// secuencias de un volcado de memoria y ahorran poco: sin ellas, 28 MiB de
+	// node se descomprimen en 13 ms en vez de 25 y pasan de 2,59× a 2,31×.
+	minUtil = 8
 )
 
 // ErrCorrupto: el bloque no es LZ4 válido o no cabe en el destino.
@@ -56,11 +61,16 @@ func Compress(dst, src []byte, t *Tabla) []byte {
 				i += 1 + (i-anchor)>>6
 				continue
 			}
+			sig := i + 1
 			for i > anchor && ref > 0 && src[i-1] == src[ref-1] {
 				i--
 				ref--
 			}
 			fin := i + minMatch + igualesDesde(src, ref+minMatch, i+minMatch, n-lastLits)
+			if fin-i < minUtil {
+				i = sig
+				continue
+			}
 			dst = emitir(dst, src[anchor:i], i-ref, fin-i)
 			i = fin
 			anchor = fin
@@ -131,6 +141,23 @@ func Decompress(dst, src []byte) error {
 		tok := src[si]
 		si++
 		ll := int(tok >> 4)
+		// Atajo: literales y repetición cortos, lejos de los dos finales. Es
+		// la mayoría de las secuencias y se resuelve con copias de tamaño
+		// fijo. Si la repetición no cumple, sigue por el camino normal con si
+		// y di sin mover: los 16 bytes escritos se pisarán después.
+		if ml := int(tok & 15); ll != 15 && ml != 15 && len(src)-si >= 32 && len(dst)-di >= 48 {
+			*(*[16]byte)(dst[di:]) = [16]byte(src[si:])
+			off := int(binary.LittleEndian.Uint16(src[si+ll:]))
+			if k := di + ll; off >= 8 && off <= k {
+				m := k - off
+				*(*[8]byte)(dst[k:]) = [8]byte(dst[m:])
+				*(*[8]byte)(dst[k+8:]) = [8]byte(dst[m+8:])
+				*(*[8]byte)(dst[k+16:]) = [8]byte(dst[m+16:])
+				si += ll + 2
+				di = k + ml + minMatch
+				continue
+			}
+		}
 		if ll == 15 {
 			var ok bool
 			if ll, si, ok = leerLargo(src, si, ll); !ok {
@@ -143,8 +170,7 @@ func Decompress(dst, src []byte) error {
 		if ll <= 16 && len(src)-si >= 16 && len(dst)-di >= 16 {
 			// Camino rápido: 16 bytes de una vez. Lo que sobra cae en dst más
 			// allá de di, que todavía no está escrito y se pisará después.
-			binary.LittleEndian.PutUint64(dst[di:], binary.LittleEndian.Uint64(src[si:]))
-			binary.LittleEndian.PutUint64(dst[di+8:], binary.LittleEndian.Uint64(src[si+8:]))
+			*(*[16]byte)(dst[di:]) = [16]byte(src[si:])
 		} else {
 			copy(dst[di:], src[si:si+ll])
 		}
@@ -177,11 +203,15 @@ func Decompress(dst, src []byte) error {
 		}
 		fin := di + ml
 		m := di - off
-		if off >= 8 && len(dst)-fin >= 8 {
-			// De 8 en 8: con off >= 8 cada palabra que se lee ya está escrita.
-			// Lo que se pasa de fin (menos de 8 bytes) se pisará después.
+		if off >= 16 && len(dst)-fin >= 16 {
+			// De 16 en 16: con off >= 16 lo que se lee ya está escrito. Lo que
+			// se pasa de fin (menos de 16 bytes) se pisará después.
+			for k := 0; k < ml; k += 16 {
+				*(*[16]byte)(dst[di+k:]) = [16]byte(dst[m+k:])
+			}
+		} else if off >= 8 && len(dst)-fin >= 8 {
 			for k := 0; k < ml; k += 8 {
-				binary.LittleEndian.PutUint64(dst[di+k:], binary.LittleEndian.Uint64(dst[m+k:]))
+				*(*[8]byte)(dst[di+k:]) = [8]byte(dst[m+k:])
 			}
 		} else {
 			// Con solape (off < ml) cada copy dobla lo copiado: dst[m:k] ya

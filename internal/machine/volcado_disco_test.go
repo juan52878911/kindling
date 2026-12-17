@@ -1,6 +1,7 @@
 package machine
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -193,5 +194,32 @@ func TestSincronizarVolcado(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("un FIFO dejó colgada la sincronización")
+	}
+}
+
+// Enjaulada, el volcado a medias está en el jail, y en su directorio sigue el
+// del último thaw. Sin la marca pasaría por bueno y el siguiente daemon lo
+// pondría sobre un disco que ya siguió adelante.
+func TestVolcadoEnjauladoFallidoNoDejaElAnterior(t *testing.T) {
+	m := newTestManager(t)
+	id := "abcdef0123456789"
+	dir := m.dir(id)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"snap.file", "mem.file"} {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte("el del thaw"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := errors.Join(volcadoEnCurso(dir), sellarVolcado(dir, "", "", "", false), volcadoEnCurso(dir)); err != nil {
+		t.Fatal(err)
+	}
+	m.borrarVolcadoParcial(id, true, dir)
+	if err := volcadoValido(dir, nil); err == nil {
+		t.Fatal("el volcado del thaw anterior pasa por el de ahora")
+	}
+	if existe(filepath.Join(dir, marcaEnCurso)) {
+		t.Fatal("sin volcado a medias ya no hay nada en curso")
 	}
 }

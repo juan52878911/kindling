@@ -2,6 +2,7 @@ package machine
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -193,5 +194,45 @@ func TestAlmacenReemplazaInstanciaResidual(t *testing.T) {
 	}
 	if _, err := os.Stat(ruta); err != nil {
 		t.Errorf("borró el overlay de una máquina viva: %v", err)
+	}
+}
+
+// El directorio que adelantarInstancia hizo para el bind de un jail es el que
+// usa la instancia: con otro, el VMM no vería su overlay. Si entre medias
+// cambió la cuota, se rehace.
+func TestClonarUsaLaInstanciaAdelantada(t *testing.T) {
+	root := t.TempDir()
+	a := nuevoAlmacenFalso(t, root, &almacenFalso{})
+	src := escribirDorado(t, root, "d", "disco")
+	a.viva = func(string) bool { return false }
+	if _, err := a.adelantarInstancia("id0"); !errors.Is(err, errAlmacenNoDisponible) {
+		t.Fatalf("con el almacén sin montar: %v", err)
+	}
+	if _, err := a.clonarInstancia(context.Background(), "d", src, "id0", 0); err != nil {
+		t.Fatal(err)
+	}
+	for id, misma := range map[string]bool{"id1": true, "id2": false} {
+		antes, err := a.adelantarInstancia(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !misma {
+			a.adelantadas[id] = "otra"
+		}
+		if _, err := a.clonarInstancia(context.Background(), "d", src, id, 0); err != nil {
+			t.Fatal(err)
+		}
+		ahora, err := os.Stat(a.dirInstancia(id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// El inodo de un directorio recién borrado se puede reutilizar, así que
+		// de la rehecha solo se comprueba que está.
+		if misma && !os.SameFile(antes, ahora) {
+			t.Error("rehizo el directorio adelantado")
+		}
+	}
+	if len(a.adelantadas) != 0 {
+		t.Errorf("quedan apuntadas %v", a.adelantadas)
 	}
 }

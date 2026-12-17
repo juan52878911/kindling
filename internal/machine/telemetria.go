@@ -86,6 +86,12 @@ type telemetria struct {
 	presionCongela     atomic.Int64
 	presionDevueltaMiB atomic.Int64
 
+	// El reclamo de la RAM de las ociosas (reclamo_ociosas.go).
+	ociosasCaches     atomic.Int64
+	ociosasCacheMiB   atomic.Int64
+	ociosasReclamadas atomic.Int64
+	ociosasMiB        atomic.Int64
+
 	// fases suma, por clase de despertar (DurThaw, DurResume) y fase de
 	// FasesDespertar, lo que tardó esa fase en todos los que salieron bien,
 	// en µs. Con la cuenta del histograma de la clase da la media por fase:
@@ -207,6 +213,13 @@ type Telemetria struct {
 	PresionApretones     int64
 	PresionCongelaciones int64
 	PresionDevueltaMiB   int64
+
+	// OciosasCaches es cuántas veces soltó su caché el invitado de una máquina
+	// ociosa, y OciosasCacheMiB lo que dijo soltar en total.
+	OciosasCaches, OciosasCacheMiB int64
+	// OciosasReclamadas es cuántas veces se mandó a la swap del host lo de una
+	// máquina ociosa, y OciosasMiB lo que salió en total.
+	OciosasReclamadas, OciosasMiB int64
 	// FasesMS es, por clase de despertar (DurThaw, DurResume) y fase
 	// (FasesDespertar), lo que sumaron todos los que salieron bien, en ms.
 	FasesMS map[string]map[string]float64
@@ -236,6 +249,11 @@ func (m *Manager) Telemetria() Telemetria {
 		PresionApretones:     tel.presionAprieta.Load(),
 		PresionCongelaciones: tel.presionCongela.Load(),
 		PresionDevueltaMiB:   tel.presionDevueltaMiB.Load(),
+
+		OciosasCaches:     tel.ociosasCaches.Load(),
+		OciosasCacheMiB:   tel.ociosasCacheMiB.Load(),
+		OciosasReclamadas: tel.ociosasReclamadas.Load(),
+		OciosasMiB:        tel.ociosasMiB.Load(),
 
 		ResyncRepartidos: tel.resyncN.Load(),
 		ResyncGuestSeg:   float64(tel.resyncGuestUS.Load()) / 1e6,

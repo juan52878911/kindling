@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/juan52878911/kindling/internal/fc"
 	"github.com/juan52878911/kindling/pkg/api"
@@ -21,6 +22,9 @@ type globoFalso struct {
 	mu      sync.Mutex
 	stats   *fc.BalloonStats // nil: sin globo (404)
 	patches []int
+	// desinfla, si no es 0, es lo que tarda el invitado en recuperar lo que se
+	// le devuelve al desinflar.
+	desinfla time.Duration
 	// fresco, si no es nil, es el informe que el invitado manda al cambiar el
 	// intervalo (PATCH /balloon/statistics), como hace Firecracker; hasta
 	// entonces se contesta stats, el de hace un intervalo.
@@ -58,7 +62,16 @@ func (g *globoFalso) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(b, &p)
 		g.patches = append(g.patches, p.Amount)
 		if g.stats != nil {
-			g.stats.ActualMiB, g.stats.TargetMiB = p.Amount, p.Amount
+			g.stats.TargetMiB = p.Amount
+			if g.desinfla != 0 && p.Amount < g.stats.ActualMiB {
+				time.AfterFunc(g.desinfla, func() {
+					g.mu.Lock()
+					defer g.mu.Unlock()
+					g.stats.ActualMiB = p.Amount
+				})
+			} else {
+				g.stats.ActualMiB = p.Amount
+			}
 		}
 		w.WriteHeader(http.StatusNoContent)
 	default:
@@ -111,6 +124,32 @@ func TestApretonAntesDeVolcarEntregaYDesinfla(t *testing.T) {
 	defer g.mu.Unlock()
 	if len(g.patches) != 2 || g.patches[0] != want || g.patches[1] != 0 {
 		t.Fatalf("globo: %v, esperaba inflar a %d y volver a 0", g.patches, want)
+	}
+}
+
+// El volcado espera a que el invitado recupere sus páginas, para que no lo
+// repitan las copias; y con uno que no las recupera, solo lo que dura el plazo.
+func TestApretonAntesDeVolcarEsperaElDesinflado(t *testing.T) {
+	if globoSinEstadisticas {
+		t.Skip("en esta plataforma el apretón previo al volcado está apagado")
+	}
+	t.Setenv("KLING_SQUEEZE_BEFORE_DUMP", "")
+	mc := &api.Machine{ID: "0123456789abcdef", MemMiB: 1024}
+	g, c := nuevoGloboFalso(t, &fc.BalloonStats{FreeMemory: 800 << 20, AvailableMemory: 800 << 20})
+	g.desinfla = 40 * time.Millisecond
+	apretarAntesDeVolcar(context.Background(), c, mc)
+	g.mu.Lock()
+	if g.stats.ActualMiB != 0 {
+		t.Fatalf("volcó con el globo en %d MiB", g.stats.ActualMiB)
+	}
+	g.mu.Unlock()
+
+	g, c = nuevoGloboFalso(t, &fc.BalloonStats{FreeMemory: 800 << 20, AvailableMemory: 800 << 20})
+	g.desinfla = time.Hour
+	t0 := time.Now()
+	apretarAntesDeVolcar(context.Background(), c, mc)
+	if d := time.Since(t0); d < plazoDesinflado || d > plazoDesinflado+2*time.Second {
+		t.Fatalf("esperó %v a un globo que no se desinfla", d)
 	}
 }
 

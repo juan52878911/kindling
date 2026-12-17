@@ -37,6 +37,19 @@ func dropCache(path string) {
 		f.Fd(), 0, 0, posixFadvDontNeed, 0, 0)
 }
 
+// posixFadvWillNeed pide que un tramo se vaya trayendo a la caché.
+const posixFadvWillNeed = 3
+
+// lecturaAsincrona: pedirLectura funciona en esta plataforma.
+const lecturaAsincrona = true
+
+// pedirLectura pide [off, off+n) de f y no espera a que llegue. n no debe pasar
+// de 1 MiB: el kernel recorta lo que excede de una ventana de lectura.
+func pedirLectura(f *os.File, off, n int64) {
+	_, _, _ = syscall.Syscall6(syscall.SYS_FADVISE64,
+		f.Fd(), uintptr(off), uintptr(n), posixFadvWillNeed, 0, 0)
+}
+
 // Los modos de fallocate(2) para perforar sin cambiar el tamaño.
 const (
 	fallocKeepSize  = 0x01

@@ -657,3 +657,48 @@ func TestRetirarRegistroEsperaALaInstalacion(t *testing.T) {
 		t.Fatalf("orden = %v, quería [-f delete]", orden)
 	}
 }
+
+// Una ranura apartada (a la que se le prepara un VMM) no la toma nadie, sigue
+// siendo del fondo, y devuelta es la primera que sale.
+func TestRanuraApartadaSaleLaPrimera(t *testing.T) {
+	sustituirProcesos(t)
+	var destruidas sync.Map
+	f := NuevoFondo(2, ranuraFalsa, func(r *Ranura) { destruidas.Store(r.ID, true) })
+	f.Reponer()
+	esperarListas(t, f, 2)
+	r := f.Apartar()
+	if r == nil || !f.Propia(r.Net.NS) {
+		t.Fatalf("Apartar = %v, y tiene que seguir siendo del fondo", r)
+	}
+	esperarListas(t, f, 2) // el hueco se repone
+	if otra := f.Tomar(); otra == nil || otra.ID == r.ID {
+		t.Fatalf("Tomar = %v con %v apartada", otra, r)
+	}
+	f.Devolver(r, true)
+	if !f.Propia(r.Net.NS) {
+		t.Fatal("devuelta, ya no es del fondo")
+	}
+	if otra := f.Tomar(); otra != r {
+		t.Fatalf("Tomar = %v, quería la preparada %v", otra, r)
+	}
+	f.Retirar(r.ID) // ya tomada: no hace nada
+	if _, ok := destruidas.Load(r.ID); ok {
+		t.Fatal("Retirar destruyó una ranura tomada")
+	}
+
+	for _, caso := range []func(*Ranura){
+		func(r *Ranura) { f.Devolver(r, false) },
+		func(r *Ranura) { f.Devolver(r, true); f.Retirar(r.ID) },
+		func(r *Ranura) { f.Devolver(r, true); f.Cerrar() },
+	} {
+		esperarListas(t, f, 2)
+		r := f.Apartar()
+		caso(r)
+		if _, ok := destruidas.Load(r.ID); !ok || f.Propia(r.Net.NS) {
+			t.Fatalf("%v no se destruyó", r)
+		}
+	}
+	if f.Apartar() != nil {
+		t.Fatal("un fondo cerrado aparta")
+	}
+}

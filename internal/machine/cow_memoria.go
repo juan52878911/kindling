@@ -72,6 +72,9 @@ func (a *almacenCoW) baseMemoria(ctx context.Context, snap, src string, t *tiemp
 	if err := nombreSeguro(snap); err != nil {
 		return "", err
 	}
+	if unico := a.espejoUnico(snap, src); unico != "" {
+		return unico, nil
+	}
 	fi, err := os.Stat(src)
 	if err != nil {
 		return "", err
@@ -104,6 +107,10 @@ func (a *almacenCoW) baseMemoria(ctx context.Context, snap, src string, t *tiemp
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
+	deImagen := strings.HasPrefix(snap, prefijoImagen)
+	if deImagen {
+		comprimirEspejos(dir)
+	}
 	tmp := filepath.Join(dir, ".tmp-"+filepath.Base(ruta))
 	_ = os.Remove(tmp)
 	hecho := make(chan struct{})
@@ -113,6 +120,9 @@ func (a *almacenCoW) baseMemoria(ctx context.Context, snap, src string, t *tiemp
 	a.espejando[ruta] = hecho
 	a.mu.Unlock()
 	err = a.copiar(ctx, src, tmp)
+	if err == nil && deImagen {
+		err = descomprimirDespertar(ctx, tmp)
+	}
 	a.mu.Lock()
 	delete(a.espejando, ruta)
 	close(hecho)
@@ -136,6 +146,34 @@ func (a *almacenCoW) baseMemoria(ctx context.Context, snap, src string, t *tiemp
 		}
 	}
 	return ruta, nil
+}
+
+// espejoUnico es la ruta en el almacén de la memoria src del snapshot snap si
+// esa es su única copia (cow_unica.go); "" si src es un fichero de verdad.
+func (a *almacenCoW) espejoUnico(snap, src string) string {
+	dst, err := os.Readlink(src)
+	if err != nil || filepath.Dir(dst) != a.dirBases(snap) || !strings.HasSuffix(dst, sufijoBaseMemoria) {
+		return ""
+	}
+	return dst
+}
+
+// memoriaUnica es espejoUnico del snapshot snap.
+func (m *Manager) memoriaUnica(snap string) string {
+	if m.alm == nil {
+		return ""
+	}
+	return m.alm.espejoUnico(snap, filepath.Join(m.snapDir(snap), "mem.file"))
+}
+
+// discoSnapshot es lo que ocupa en disco el snapshot snap, con su memoria si
+// está solo en el almacén (sin descontar lo que Btrfs comprime).
+func (m *Manager) discoSnapshot(snap string) int64 {
+	n := diskUsage(m.snapDir(snap))
+	if espejo := m.memoriaUnica(snap); espejo != "" {
+		n += allocatedBytes(espejo)
+	}
+	return n
 }
 
 // espejoEnCurso dice si nombre, dentro de dir (bases/<snap>), es el temporal
@@ -263,6 +301,27 @@ func (a *almacenCoW) memoriaInstancia(ctx context.Context, snap, src, diff, id s
 		}
 	}
 	return ruta, nil
+}
+
+// actualizarMemoria escribe en la memoria completa de la copia id los tramos ts
+// de diff. Si falla, lo escrito queda a medias: hay que borrarla.
+func (a *almacenCoW) actualizarMemoria(ctx context.Context, id string, diff *os.File, ts []tramo) error {
+	if err := nombreSeguro(id); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.montado {
+		return errors.New("the store is not mounted")
+	}
+	if _, libre, err := a.libreDentro(); err == nil && libre < tamTramos(ts)+libreMinimaAlmacen {
+		return &errAlmacenLleno{libre: libre}
+	}
+	ruta := filepath.Join(a.dirInstancia(id), memFull)
+	if err := escribirTramos(ctx, diff, ruta, ts); err != nil {
+		return err
+	}
+	return sincronizarPropio(ruta)
 }
 
 // borrarMemoriaInstancia quita la memoria de la copia id del almacén, y su

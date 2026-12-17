@@ -55,7 +55,7 @@ func intentoDe(m *Manager, snap *api.Snapshot, ids []string, pids []int, n *int)
 	return func() (*api.Machine, error) {
 		i := *n
 		*n++
-		res, err := m.resyncCopia(context.Background(), ids[i], snap, pids[i])
+		res, err := m.resyncCopia(context.Background(), ids[i], snap, pids[i], nil)
 		if err != nil {
 			esperarDiagnostico(res.diag)
 			return nil, err

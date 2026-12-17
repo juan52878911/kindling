@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/juan52878911/kindling/pkg/api"
 )
 
 // #61: si el tipo elegido no monta (el núcleo no tiene el módulo), su imagen
@@ -175,6 +177,68 @@ func TestMontarSiExisteSoloBorraConFalloDefinitivo(t *testing.T) {
 		case !c.borrar && err != nil:
 			t.Errorf("%q: possibly transient failure, but the image was removed (%v)", c.err, err)
 		}
+	}
+}
+
+// Un almacén que aún guarda algo de una máquina no se borra aunque el fallo sea
+// definitivo: ni su volcado, ni la memoria del snapshot sobre la que va, que
+// desde cow_unica.go puede estar solo ahí.
+func TestMontarSiExisteNoBorraLoQueUsaUnVolcado(t *testing.T) {
+	for _, c := range []struct {
+		nombre   string
+		conserva bool
+		preparar func(dir, base, enAlmacen string) error
+	}{
+		{"volcado en el almacén", true, func(dir, _, enAlmacen string) error {
+			return os.Symlink(enAlmacen, filepath.Join(dir, "mem.file"))
+		}},
+		{"volcado sobre una base del almacén", true, func(dir, base, enAlmacen string) error {
+			return errors.Join(os.Symlink(enAlmacen, base),
+				os.WriteFile(filepath.Join(dir, marcaOK), []byte(`{"diff_base":"`+base+`"}`), 0o600))
+		}},
+		{"volcado sobre una base de la raíz", false, func(dir, base, _ string) error {
+			return errors.Join(os.WriteFile(base, nil, 0o600),
+				os.WriteFile(filepath.Join(dir, marcaOK), []byte(`{"diff_base":"`+base+`"}`), 0o600))
+		}},
+	} {
+		root := t.TempDir()
+		a := nuevoAlmacenFalso(t, root, &almacenFalso{falloMontar: errors.New("mount: unknown filesystem type 'btrfs'")})
+		dir, snap := filepath.Join(root, "machines", "m1"), filepath.Join(root, "snapshots", "img")
+		if err := errors.Join(os.WriteFile(a.img, []byte("imagen"), 0o600),
+			os.MkdirAll(dir, 0o700), os.MkdirAll(snap, 0o700),
+			c.preparar(dir, filepath.Join(snap, "mem.file"), filepath.Join(a.dir, "mem", "img"))); err != nil {
+			t.Fatal(err)
+		}
+		img := a.img
+		a.montarSiExiste(context.Background())
+		if existe(img) != c.conserva {
+			t.Errorf("%s: la imagen del almacén existe=%v, quería %v", c.nombre, existe(img), c.conserva)
+		}
+	}
+}
+
+// La base de un volcado está en un almacén que no se montó al arrancar: el thaw
+// lo monta y, si no puede, dice que es eso y no que la base ya no existe.
+func TestThawMontaElAlmacenDeSuBase(t *testing.T) {
+	m := &Manager{root: t.TempDir()}
+	f := &almacenFalso{falloMontar: errors.New("mount: can't read superblock")}
+	m.alm = nuevoAlmacenFalso(t, m.root, f)
+	if err := os.WriteFile(m.alm.img, []byte("imagen"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mc := &api.Machine{ID: "0123456789abcdef", MemMiB: 1}
+	dir, base := t.TempDir(), filepath.Join(t.TempDir(), "mem.file")
+	if err := os.Symlink(filepath.Join(m.alm.dir, "mem", "img"), base); err != nil {
+		t.Fatal(err)
+	}
+	_, err := m.prepararMemoriaDesdeDiff(context.Background(), mc, dir, base, nil)
+	if err == nil || !strings.Contains(err.Error(), "can't read superblock") {
+		t.Errorf("con el almacén sin montar: %v", err)
+	}
+	f.falloMontar = nil
+	_, _ = m.prepararMemoriaDesdeDiff(context.Background(), mc, dir, base, nil)
+	if f.montajes.Load() != 1 {
+		t.Errorf("el thaw montó el almacén %d veces, quería 1", f.montajes.Load())
 	}
 }
 

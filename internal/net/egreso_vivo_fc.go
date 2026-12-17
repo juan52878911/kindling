@@ -27,11 +27,15 @@ package net
 import (
 	"errors"
 	"fmt"
+	"log"
+	"maps"
+	stdnet "net"
 	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // ErrSinRestore: sin iptables-restore no hay cambio atómico; se prefiere no
@@ -331,27 +335,28 @@ func (n *Net) cortarConexiones() bool {
 	return conntrackBorrado(ejecutar("conntrack", "-D", "--orig-src", n.NSIP)) && ok
 }
 
+// conntrackAgrupa es lo que espera el trabajador del conntrack del host para
+// borrar de una vez los flujos de todas las máquinas que se vayan mientras
+// tanto. No retrasa a nadie: los índices rotan, y quien reutilice uno antes
+// (esperarConntrackHost) le mete prisa.
+const conntrackAgrupa = time.Second
+
 // Trabajador del conntrack del host (Teardown): una cola por NSIP, sin
 // duplicados, con un único goroutine que la vacía.
-var cntHost struct {
+var cntHost = struct {
 	mu      sync.Mutex
 	pend    map[string]chan struct{} // NSIP -> se cierra al terminar su borrado
 	activo  bool
 	enCurso sync.WaitGroup
-}
+	prisa   chan struct{}
+}{pend: map[string]chan struct{}{}, prisa: make(chan struct{}, 1)}
 
 // encolarConntrackHost pide borrar del conntrack del HOST las entradas con el
 // NSIP de n de origen o destino: la máquina que reutilice el índice no hereda
 // flujos UDP vivos de la anterior. No bloquea.
 func encolarConntrackHost(n *Net) {
-	if !hayConntrack() {
-		return
-	}
 	cntHost.mu.Lock()
 	defer cntHost.mu.Unlock()
-	if cntHost.pend == nil {
-		cntHost.pend = map[string]chan struct{}{}
-	}
 	if _, ya := cntHost.pend[n.NSIP]; ya {
 		return
 	}
@@ -366,41 +371,112 @@ func encolarConntrackHost(n *Net) {
 func trabajadorConntrackHost() {
 	defer cntHost.enCurso.Done()
 	for {
-		cntHost.mu.Lock()
-		var nsip string
-		var hecho chan struct{}
-		for k, c := range cntHost.pend {
-			nsip, hecho = k, c
-			break
+		select {
+		case <-time.After(conntrackAgrupa):
+		case <-cntHost.prisa:
 		}
-		if hecho == nil {
+		cntHost.mu.Lock()
+		lote := maps.Clone(cntHost.pend)
+		cntHost.mu.Unlock()
+		borrarConntrackHost(lote)
+		cntHost.mu.Lock()
+		for nsip, hecho := range lote {
+			delete(cntHost.pend, nsip)
+			close(hecho)
+		}
+		if len(cntHost.pend) == 0 {
 			cntHost.activo = false
 			cntHost.mu.Unlock()
 			return
 		}
 		cntHost.mu.Unlock()
+	}
+}
+
+func borrarConntrackHost(lote map[string]chan struct{}) {
+	err := redDirecta.borrarConntrack(func(ip [4]byte) bool {
+		_, esta := lote[stdnet.IP(ip[:]).String()]
+		return esta
+	})
+	if directaHecha("deleting conntrack entries", err) || !hayConntrack() {
+		return
+	}
+	for nsip := range lote {
 		_ = ejecutar("conntrack", "-D", "--orig-dst", nsip)
 		_ = ejecutar("conntrack", "-D", "--orig-src", nsip)
-		cntHost.mu.Lock()
-		delete(cntHost.pend, nsip)
-		cntHost.mu.Unlock()
-		close(hecho)
+	}
+}
+
+func meterPrisaConntrack() {
+	select {
+	case cntHost.prisa <- struct{}{}:
+	default:
 	}
 }
 
 // esperarConntrackHost espera al borrado pendiente de nsip, si lo hay. En el
 // caso corriente (nada pendiente) es un mapa vacío.
 func esperarConntrackHost(nsip string) {
-	cntHost.mu.Lock()
-	c := cntHost.pend[nsip]
-	cntHost.mu.Unlock()
-	if c != nil {
+	for {
+		cntHost.mu.Lock()
+		c := cntHost.pend[nsip]
+		cntHost.mu.Unlock()
+		if c == nil {
+			return
+		}
+		meterPrisaConntrack()
 		<-c
 	}
 }
 
 // vaciarConntrackHost espera a que el trabajador acabe (tests).
-func vaciarConntrackHost() { cntHost.enCurso.Wait() }
+func vaciarConntrackHost() {
+	cntHost.mu.Lock()
+	if cntHost.activo {
+		meterPrisaConntrack()
+	}
+	cntHost.mu.Unlock()
+	cntHost.enCurso.Wait()
+}
+
+var conntrackHuerfano struct {
+	mu    sync.Mutex
+	hecho bool
+	dicho bool
+}
+
+// barrerConntrackHuerfano borra los flujos del rango de los enlaces cuya /30 no
+// está en el host: los que un daemon muerto a la fuerza no llegó a borrar. Va
+// antes del primer montaje de este daemon, que empieza a repartir índices
+// desde el principio. Si falla, el siguiente montaje lo repite: lo ocupado se
+// mira tras el volcado, así que los flujos de las máquinas ya montadas no caen.
+func barrerConntrackHuerfano() {
+	conntrackHuerfano.mu.Lock()
+	defer conntrackHuerfano.mu.Unlock()
+	if conntrackHuerfano.hecho {
+		return
+	}
+	ocupados := sync.OnceValues(func() (map[int]bool, error) {
+		dirs, err := DireccionesHost()
+		return OcupadosEnHost(dirs, ""), err
+	})
+	err := redDirecta.borrarConntrack(func(ip [4]byte) bool {
+		vivos, err := ocupados()
+		i := IndiceDe(ip[:])
+		return err == nil && i > 0 && !vivos[i]
+	})
+	if _, errOcupados := ocupados(); err == nil {
+		err = errOcupados
+	}
+	if err != nil && !errors.Is(err, errors.ErrUnsupported) {
+		if !conntrackHuerfano.dicho {
+			log.Printf("net: WARNING: could not delete orphan conntrack entries (will retry): %v", err)
+		}
+		conntrackHuerfano.dicho = true
+		return
+	}
+	conntrackHuerfano.hecho = true
+}
 
 // conntrackBorrado: conntrack sale con 1 si no había nada que borrar, y eso
 // tampoco es un fallo.

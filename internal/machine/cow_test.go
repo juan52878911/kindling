@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -322,6 +323,28 @@ func TestAlmacenQueNoMontaNoSeReintenta(t *testing.T) {
 	}
 	if f.creados.Load() != 1 {
 		t.Errorf("creado %d veces", f.creados.Load())
+	}
+}
+
+// Quitarle la caché al loop es una mejora: si no se puede, se monta igual.
+func TestAlmacenMontaSinLoopDirecto(t *testing.T) {
+	root := t.TempDir()
+	a := nuevoAlmacenFalso(t, root, &almacenFalso{})
+	veces := 0
+	a.directo = func(dir, img string) error {
+		if veces++; dir != a.dir || img != a.img {
+			t.Errorf("directo(%s, %s)", dir, img)
+		}
+		return syscall.EINVAL
+	}
+	src := escribirDorado(t, root, "d", "x")
+	for _, id := range []string{"id1", "id2"} {
+		if _, err := a.clonarInstancia(context.Background(), "d", src, id, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if veces != 1 {
+		t.Errorf("pedido %d veces, quería una por montaje", veces)
 	}
 }
 

@@ -67,12 +67,14 @@ func congelarEnDiff() bool {
 }
 
 // cargarConSeguimiento dice si una copia se carga con seguimiento de páginas
-// sucias (diferencial al congelar). porImagen: viene de un snapshot por imagen.
-// Una copia on_ttl=remove no se congela nunca: seguirla solo añadiría una salida
-// de EPT por primera escritura a cada página. Si alguien la congela a mano, no
-// tiene DiffBase (solo se fija con seguimiento) y vuelca la RAM entera.
-func cargarConSeguimiento(porImagen bool, onTTL string) bool {
-	return congelarEnDiff() && !porImagen && onTTL != api.OnTTLRemove
+// sucias (diferencial al congelar). porImagen: viene de un snapshot por imagen,
+// y entonces solo si el volcado puede compartir bloques con él (cow, el modo en
+// uso): así el despertar no copia nada. Sin eso vuelca entera, como siempre.
+// Mientras la copia exista, retirarSnapshot se niega a borrar su base.
+// También las on_ttl=remove: no se congelan, pero sí se ramifican (fork).
+func cargarConSeguimiento(porImagen bool, cow string) bool {
+	return congelarEnDiff() &&
+		(!porImagen || cow == cowModoStore || cow == cowModoReflink)
 }
 
 // existe dice si hay algo en path.
@@ -83,12 +85,21 @@ func existe(path string) bool {
 
 // olvidarDiffBase deja a la máquina sin base: su siguiente freeze vuelca la
 // RAM entera. Para después de un snapshot completo o de un diff que falló.
+//
+// Vuelve con el estado en disco: quien llama va a reanudar el invitado con el
+// mapa de sucias ya a cero, y un daemon que muriera antes de escribirlo
+// volvería con la base de antes; el diferencial siguiente perdería páginas.
 func (m *Manager) olvidarDiffBase(id string) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if cur := m.byID[id]; cur != nil && cur.DiffBase != "" {
-		cur.DiffBase = ""
-		m.persist()
+	cur := m.byID[id]
+	if cur == nil || cur.DiffBase == "" {
+		m.mu.Unlock()
+		return
+	}
+	cur.DiffBase = ""
+	m.mu.Unlock()
+	if err := m.persistirYa(); err != nil {
+		log.Printf("warning: %s: its next freeze must be a full one, and %v", shortID(id), err)
 	}
 }
 
@@ -108,11 +119,43 @@ func (m *Manager) olvidarDiffBase(id string) {
 // ahí llevaría al daemon (root) a escribir datos del invitado en un fichero
 // del host, o a meter uno del host en la RAM del invitado.
 func aplicarDiff(ctx context.Context, diffPath, dstPath string) error {
+	if err := escribirDiff(ctx, diffPath, dstPath); err != nil {
+		return err
+	}
+	return sincronizarPropio(dstPath)
+}
+
+func sincronizarPropio(ruta string) error {
+	// El fsync se queda aunque mem.full no tenga que sobrevivir a un corte:
+	// es lo único que dice si la escritura llegó al disco. Un error de
+	// escritura diferido (EIO) sin él no se ve, y si la caché suelta esas
+	// páginas el VMM leería las viejas: memoria del invitado corrupta sin
+	// aviso.
+	out, err := abrirPropio(ruta, os.O_RDWR)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	return out.Sync()
+}
+
+// escribirDiff es aplicarDiff sin llevarlo a disco.
+func escribirDiff(ctx context.Context, diffPath, dstPath string) error {
 	in, err := abrirPropio(diffPath, os.O_RDONLY)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
+	fi, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	return escribirTramos(ctx, in, dstPath, []tramo{{0, fi.Size()}})
+}
+
+// escribirTramos escribe en dstPath, en su sitio, los datos que tenga in en
+// cada uno de ts.
+func escribirTramos(ctx context.Context, in *os.File, dstPath string, ts []tramo) error {
 	out, err := abrirPropio(dstPath, os.O_RDWR)
 	if err != nil {
 		return err
@@ -132,7 +175,16 @@ func aplicarDiff(ctx context.Context, diffPath, dstPath string) error {
 	}
 	clonar := true
 	buf := make([]byte, 1<<20)
-	for off := int64(0); off < tam; {
+	for _, t := range ts {
+		if err := escribirTramo(ctx, in, out, t.ini, min(t.fin, tam), &clonar, buf); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func escribirTramo(ctx context.Context, in, out *os.File, off, tam int64, clonar *bool, buf []byte) error {
+	for off < tam {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -143,7 +195,7 @@ func aplicarDiff(ctx context.Context, diffPath, dstPath string) error {
 		if ini >= tam {
 			break
 		}
-		if clonar && fin-ini >= bloqueDisperso && ini%bloqueDisperso == 0 {
+		if *clonar && fin-ini >= bloqueDisperso && ini%bloqueDisperso == 0 {
 			// El tramo entero menos la cola no alineada (en un volcado de
 			// páginas no la hay).
 			l := (fin - ini) / bloqueDisperso * bloqueDisperso
@@ -154,7 +206,7 @@ func aplicarDiff(ctx context.Context, diffPath, dstPath string) error {
 				}
 				ini += l
 			} else {
-				clonar = false // no en este sistema de ficheros: el resto se copia
+				*clonar = false // no en este sistema de ficheros: el resto se copia
 			}
 		}
 		for p := ini; p < fin; {
@@ -176,12 +228,7 @@ func aplicarDiff(ctx context.Context, diffPath, dstPath string) error {
 		}
 		off = fin
 	}
-	// El fsync se queda aunque mem.full no tenga que sobrevivir a un corte:
-	// es lo único que dice si la escritura llegó al disco. Un error de
-	// escritura diferido (EIO) sin él no se ve, y si la caché suelta esas
-	// páginas el VMM leería las viejas: memoria del invitado corrupta sin
-	// aviso.
-	return out.Sync()
+	return nil
 }
 
 // fusionarDiff deja en acum todo lo escrito desde el dorado: el diff que
@@ -253,6 +300,16 @@ const ioctlFICLONERANGE = 0x4020940d
 // thaw sin reflink (el disco lo paga solo mientras la copia corre). t, si no
 // es nil, suma lo que costaron el almacén y su espejo (memoriaEnAlmacen).
 func (m *Manager) prepararMemoriaDesdeDiff(ctx context.Context, mc *api.Machine, dir, base string, t *tiemposMemoria) (string, error) {
+	if !existe(base) && m.alm != nil && m.alm.enlaza(base) {
+		// Su única copia está en el almacén (cow_unica.go), que no se montó al
+		// arrancar el daemon.
+		m.alm.mu.Lock()
+		err := m.alm.asegurarMontado(ctx)
+		m.alm.mu.Unlock()
+		if err != nil {
+			return "", fmt.Errorf("the memory of its image snapshot is in the copy-on-write store, which can't be mounted: %w", err)
+		}
+	}
 	if !existe(base) {
 		return "", fmt.Errorf("it was frozen as a diff against the golden snapshot's memory (%s), which is gone", base)
 	}
@@ -315,16 +372,24 @@ func (m *Manager) materializarFull(ctx context.Context, mc *api.Machine, dir str
 	}
 	snap := filepath.Base(filepath.Dir(mc.DiffBase))
 	ruta, err := m.alm.memoriaInstancia(ctx, snap, mc.DiffBase, acum, mc.ID, m.cow.gibs(), nil)
-	if err == nil {
-		var h string
-		if h, err = huellaFull(ruta, acum, mc.DiffBase); err == nil {
-			if err = m.alm.marcarFullListo(mc.ID, h); err == nil {
-				return ruta
-			}
-		}
-		m.alm.borrarMemoriaInstancia(mc.ID)
+	if err != nil {
+		log.Printf("warning: freeze %s: could not build its memory for the next thaw ahead of time: %v", mc.Name, err)
+		return ""
 	}
-	log.Printf("warning: freeze %s: could not build its memory for the next thaw ahead of time: %v", mc.Name, err)
+	return m.sellarFull(mc, ruta, acum)
+}
+
+// sellarFull da por buena la memoria completa ruta, que sale de acum: el
+// siguiente thaw la toma tal cual (fullDeCongelar). "" y la borra si no puede.
+func (m *Manager) sellarFull(mc *api.Machine, ruta, acum string) string {
+	h, err := huellaFull(ruta, acum, mc.DiffBase)
+	if err == nil {
+		if err = m.alm.marcarFullListo(mc.ID, h); err == nil {
+			return ruta
+		}
+	}
+	m.alm.borrarMemoriaInstancia(mc.ID)
+	log.Printf("warning: freeze %s: could not keep its memory for the next thaw: %v", mc.Name, err)
 	return ""
 }
 

@@ -1,7 +1,7 @@
 # Campos que kindling persiste en disco. Generado por TestCamposPersistidos
 # (internal/machine/campos_persistidos_test.go): léelo antes de tocarlo.
 version state.json 4
-version meta.json 5
+version meta.json 6
 version credentials.enc 4
 state.json api.CreatePhases checks_ms float64 ignorable
 state.json api.CreatePhases disk_ms float64 ignorable

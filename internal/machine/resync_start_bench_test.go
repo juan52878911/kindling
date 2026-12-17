@@ -2,11 +2,13 @@ package machine
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -46,14 +48,16 @@ func agenteResyncStart(tb testing.TB, estado func(http.ConnState)) (*httptest.Se
 }
 
 // secuenciaCopiaImagen es lo que runFromUna hace con una copia de un snapshot
-// por imagen recién reanudada: el resync y, después, POST /machine/start.
-func secuenciaCopiaImagen(ctx context.Context, m *Manager, id string, snap *api.Snapshot, ai *arranqueImagen) error {
+// por imagen recién reanudada: el resync y, si el agente no se quedó
+// con el arranque, POST /machine/start.
+func secuenciaCopiaImagen(ctx context.Context, m *Manager, id string, snap *api.Snapshot, arranque *api.GuestStart) error {
 	ctx, cerrar := clienteDeOperacion(ctx)
 	defer cerrar()
-	if _, err := m.resyncCopia(ctx, id, snap, 0); err != nil {
+	res, err := m.resyncCopia(ctx, id, snap, 0, arranque)
+	if err != nil || res.arrancada {
 		return err
 	}
-	return m.entregarMaquina(ctx, id, ai)
+	return m.entregarMaquina(ctx, id, arranque)
 }
 
 // BenchmarkResyncYStart mide el resync y el start de una copia por imagen
@@ -67,7 +71,7 @@ func BenchmarkResyncYStart(b *testing.B) {
 	mc.Forwards = map[string]string{"8080": u.Host}
 	m.mu.Unlock()
 	snap := &api.Snapshot{Name: "img", ConAgente: true}
-	ai := &arranqueImagen{env: map[string]string{"A": "1"}}
+	ai := &api.GuestStart{Env: map[string]string{"A": "1"}}
 	b.ReportAllocs()
 	for b.Loop() {
 		if err := secuenciaCopiaImagen(context.Background(), m, "copia", snap, ai); err != nil {
@@ -97,7 +101,7 @@ func TestResyncYStartUnaConexionQueSeCierra(t *testing.T) {
 	mc.Forwards = map[string]string{"8080": u.Host}
 	m.mu.Unlock()
 	snap := &api.Snapshot{Name: "img", ConAgente: true}
-	if err := secuenciaCopiaImagen(context.Background(), m, "copia", snap, &arranqueImagen{}); err != nil {
+	if err := secuenciaCopiaImagen(context.Background(), m, "copia", snap, &api.GuestStart{}); err != nil {
 		t.Fatal(err)
 	}
 	if n := conexiones.Load(); n != 1 {
@@ -109,5 +113,59 @@ func TestResyncYStartUnaConexionQueSeCierra(t *testing.T) {
 	}
 	if n := abiertas.Load(); n != 0 {
 		t.Errorf("quedan %d conexiones abiertas hacia el invitado tras la operación", n)
+	}
+}
+
+// El arranque viaja dentro del resync: un agente que lo conoce no recibe el
+// segundo POST; a uno anterior, o con un entorno que no cabe en un resync, se
+// le manda aparte.
+func TestResyncLlevaElArranque(t *testing.T) {
+	var conoce bool
+	var enResync, aparte *api.GuestStart
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if r.URL.Path == api.GuestStartPath {
+			aparte = new(api.GuestStart)
+			_ = json.Unmarshal(b, aparte)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if len(b) > api.GuestResyncMaxBody {
+			http.Error(w, "body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		var pet api.GuestResync
+		_ = json.Unmarshal(b, &pet)
+		enResync = pet.Start
+		_ = json.NewEncoder(w).Encode(api.GuestResyncResult{Generation: 1, Started: conoce && pet.Start != nil})
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	m := newTestManager(t)
+	mc := m.addForTest("copia")
+	m.mu.Lock()
+	mc.Forwards = map[string]string{"8080": u.Host}
+	m.mu.Unlock()
+	snap := &api.Snapshot{Name: "img", ConAgente: true}
+	for _, c := range []struct {
+		nombre             string
+		conoce             bool
+		valor              string
+		enResync, conStart bool
+	}{
+		{"agente nuevo", true, "1", true, false},
+		{"agente anterior", false, "1", true, true},
+		{"no cabe", true, strings.Repeat("x", api.GuestResyncMaxBody), false, true},
+	} {
+		conoce, enResync, aparte = c.conoce, nil, nil
+		if err := secuenciaCopiaImagen(context.Background(), m, "copia", snap, &api.GuestStart{Env: map[string]string{"A": c.valor}}); err != nil {
+			t.Fatalf("%s: %v", c.nombre, err)
+		}
+		if (enResync != nil) != c.enResync || (aparte != nil) != c.conStart {
+			t.Errorf("%s: en el resync %v, aparte %v", c.nombre, enResync != nil, aparte != nil)
+		}
+		if aparte != nil && aparte.Env["A"] != c.valor {
+			t.Errorf("%s: el entorno llegó cambiado", c.nombre)
+		}
 	}
 }

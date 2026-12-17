@@ -1,6 +1,7 @@
 package machine
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // Con --new-pid-ns, jailer hace fork: el hijo (PID 1 de su espacio de PID)
@@ -53,7 +55,7 @@ exit 0
 	if err := os.MkdirAll(m.dir(id), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	pid, _, _, err := m.spawnJailed(id, nil, nil)
+	pid, _, _, err := m.spawnJailed(id, nil, nil, func() error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,5 +70,22 @@ exit 0
 	}
 	if err := syscall.Kill(pid, 0); err != nil {
 		t.Fatalf("el PID devuelto no está vivo: %v", err)
+	}
+
+	// Si poblar el jail falla, el VMM que jailer ya lanzó no se queda vivo.
+	id = "1a1a000000000003"
+	if err := os.MkdirAll(m.dir(id), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if pid, _, _, err := m.spawnJailed(id, nil, nil, func() error { return os.ErrPermission }); !errors.Is(err, os.ErrPermission) || pid != 0 {
+		t.Fatalf("spawnJailed con el jail a medias = pid %d, %v", pid, err)
+	}
+	if b, err = os.ReadFile(filepath.Join(m.jailRoot(id), "sleep.pid")); err != nil {
+		t.Fatal(err)
+	}
+	hijo, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+	if !waitGone(hijo, 5*time.Second) {
+		_ = syscall.Kill(hijo, syscall.SIGKILL)
+		t.Fatal("el VMM sigue vivo tras fallar poblar")
 	}
 }

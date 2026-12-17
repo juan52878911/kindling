@@ -78,6 +78,11 @@ func (m *Manager) CalentarDorado(ctx context.Context, name string, req api.WarmS
 		}
 	}
 	res := &api.WarmSnapshotResult{Bytes: allocatedBytes(mem), Pinned: m.estaAnclado(name)}
+	// Los bloques de un fichero troceado incluyen metadatos de ext4, que no se
+	// pueden cachear: nunca más que el tamaño.
+	if fi, err := os.Stat(mem); err == nil {
+		res.Bytes = min(res.Bytes, fi.Size())
+	}
 	res.CachedBytes = min(bytesEnCache(mem), res.Bytes)
 	if res.CachedBytes >= res.Bytes {
 		return res, nil
@@ -182,24 +187,30 @@ func bytesEnCache(path string) int64 {
 	if err != nil || fi.Size() == 0 || int64(int(fi.Size())) != fi.Size() {
 		return 0
 	}
-	data, err := syscall.Mmap(int(f.Fd()), 0, int(fi.Size()), syscall.PROT_READ, syscall.MAP_SHARED)
-	if err != nil {
-		return 0
-	}
-	defer syscall.Munmap(data)
-	pag := int64(os.Getpagesize())
-	vec := make([]byte, (fi.Size()+pag-1)/pag)
-	if _, _, e := syscall.Syscall(syscall.SYS_MINCORE, uintptr(unsafe.Pointer(&data[0])),
-		uintptr(len(data)), uintptr(unsafe.Pointer(&vec[0]))); e != 0 {
-		return 0
-	}
 	var n int64
-	for _, v := range vec {
+	for _, v := range paginasEnCache(f, 0, fi.Size()) {
 		if v&1 != 0 {
 			n++
 		}
 	}
-	return min(n*pag, fi.Size())
+	return min(n*int64(os.Getpagesize()), fi.Size())
+}
+
+// paginasEnCache es el mincore de [ini, fin) de f, con ini alineado a página:
+// un byte por página, impar si está en la caché. nil si no se sabe.
+func paginasEnCache(f *os.File, ini, fin int64) []byte {
+	data, err := syscall.Mmap(int(f.Fd()), ini, int(fin-ini), syscall.PROT_READ, syscall.MAP_SHARED)
+	if err != nil {
+		return nil
+	}
+	defer syscall.Munmap(data)
+	pag := int64(os.Getpagesize())
+	vec := make([]byte, (fin-ini+pag-1)/pag)
+	if _, _, e := syscall.Syscall(syscall.SYS_MINCORE, uintptr(unsafe.Pointer(&data[0])),
+		uintptr(len(data)), uintptr(unsafe.Pointer(&vec[0]))); e != 0 {
+		return nil
+	}
+	return vec
 }
 
 // anclarDorado ancla el mem.file del dorado name, si no lo estaba ya. Antes

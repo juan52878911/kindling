@@ -28,6 +28,7 @@ import (
 
 	"github.com/juan52878911/kindling/internal/oci"
 	"github.com/juan52878911/kindling/pkg/api"
+	"github.com/juan52878911/kindling/pkg/lazyre"
 )
 
 // traduccionCompose es el resultado de traducir un compose.
@@ -72,7 +73,7 @@ var puertosDeImagen = map[string]int{
 	"mongo": 27017, "memcached": 11211, "rabbitmq": 5672,
 }
 
-var reDNSNodo = regexp.MustCompile(`[^a-z0-9-]+`)
+var reDNSNodo = lazyre.New(`[^a-z0-9-]+`)
 
 type servicioCompose struct {
 	nombre  string // el del compose
@@ -1422,7 +1423,7 @@ func puertoDeSalud(test []string, puertos []int, def int) int {
 // REDIS_HOSTNAME, SMTP_SERVER, API_ADDR). Un valor suelto igual al nombre de
 // un servicio solo se reescribe en ellas: POSTGRES_USER=app con un servicio
 // app es un usuario, no un host.
-var reHostVar = regexp.MustCompile(`(?i)(HOST|HOSTNAME|HOSTS|SERVER|SERVERS|ADDR|ADDRESS)$`)
+var reHostVar = lazyre.New(`(?i)(HOST|HOSTNAME|HOSTS|SERVER|SERVERS|ADDR|ADDRESS)$`)
 
 // reescribirHosts cambia el nombre de un servicio usado como host en el valor
 // de la variable k ("postgres://u:p@db:5432/x", "http://api:8081" en
@@ -1560,7 +1561,7 @@ func argvCompose(v any) []string {
 	return nil
 }
 
-var reSh = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
+var reSh = lazyre.New(`^[A-Za-z0-9_@%+=:,./-]+$`)
 
 func comillaSh(s string) string {
 	if reSh.MatchString(s) {

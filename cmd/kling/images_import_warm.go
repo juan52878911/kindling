@@ -4,15 +4,15 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"regexp"
 	"time"
 
 	"github.com/juan52878911/kindling/pkg/api"
+	"github.com/juan52878911/kindling/pkg/lazyre"
 )
 
 // reTemplateWarm: el nombre de la plantilla de -warm. Acaba en el nombre de la
 // máquina de preparación, así que lleva el contorno de un nombre de imagen.
-var reTemplateWarm = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,40}$`)
+var reTemplateWarm = lazyre.New(`^[a-z0-9][a-z0-9_-]{0,40}$`)
 
 // warmOps es lo que el encadenado necesita del daemon; *api.Client lo cumple y
 // el test lo sustituye por un doble.

@@ -111,6 +111,8 @@ type opcionesResync struct {
 	// diagAsync saca el diagnóstico de un fallo a otra goroutine
 	// (resultadoResync.diag avisa de cuándo acaba).
 	diagAsync bool
+	// arranque va en el resync (api.GuestResync.Start); nil = nada.
+	arranque *api.GuestStart
 }
 
 func (m *Manager) resyncInstanciaOpc(ctx context.Context, id string, snap *api.Snapshot, opc opcionesResync) resultadoResync {
@@ -135,8 +137,11 @@ func (m *Manager) resyncInstanciaOpc(ctx context.Context, id string, snap *api.S
 // copia, en vez de insistir 6 s más a la misma (que no contestó nunca en los 22
 // casos medidos). Un agente anterior o una imagen sin agente no son fallo
 // (resultadoResync.fallo).
-func (m *Manager) resyncCopia(ctx context.Context, id string, snap *api.Snapshot, pid int) (resultadoResync, error) {
-	res := m.resyncInstanciaOpc(ctx, id, snap, opcionesResync{pid: pid, plazo: plazoCopiaViva(), diagAsync: true})
+//
+// arranque, si no es nil, viaja en la misma petición (api.GuestResync.Start);
+// resultadoResync.arrancada dice si el agente se lo quedó.
+func (m *Manager) resyncCopia(ctx context.Context, id string, snap *api.Snapshot, pid int, arranque *api.GuestStart) (resultadoResync, error) {
+	res := m.resyncInstanciaOpc(ctx, id, snap, opcionesResync{pid: pid, plazo: plazoCopiaViva(), diagAsync: true, arranque: arranque})
 	if res.fallo {
 		copiasMuertas.Add(1)
 		return res, fmt.Errorf("%w: the guest agent did not resync after the restore, so this copy would keep the clock and random state of the snapshot", errCopiaMuerta)
@@ -183,6 +188,8 @@ type resultadoResync struct {
 	ok    bool
 	listo *api.GuestReady
 	fallo bool
+	// arrancada: el agente aceptó opcionesResync.arranque.
+	arrancada bool
 	// diag se cierra cuando acaba el diagnóstico del fallo, que con
 	// opcionesResync.diagAsync va en otra goroutine; nil si no hay.
 	diag <-chan struct{}
@@ -246,7 +253,7 @@ func (m *Manager) resyncGuestOpc(ctx context.Context, id, clave, kind string, co
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, plazo)
 	defer cancel()
-	res, err := resyncOnce(ctx, "http://"+addr, kind)
+	res, err := resyncOnce(ctx, "http://"+addr, kind, opc.arranque)
 	for err != nil && errors.Is(err, errResyncConexion) && time.Since(start) < reintento {
 		select {
 		case <-ctx.Done():
@@ -255,7 +262,7 @@ func (m *Manager) resyncGuestOpc(ctx context.Context, id, clave, kind string, co
 		if ctx.Err() != nil {
 			break
 		}
-		res, err = resyncOnce(ctx, "http://"+addr, kind)
+		res, err = resyncOnce(ctx, "http://"+addr, kind, opc.arranque)
 	}
 	took := time.Since(start)
 	if err != nil && errors.Is(context.Cause(ctx), errResyncCede) {
@@ -298,7 +305,7 @@ func (m *Manager) resyncGuestOpc(ctx context.Context, id, clave, kind string, co
 		log.Printf("%s: guest clock was %s off; resynced in %s", name,
 			(time.Duration(res.SkewMS) * time.Millisecond).Round(time.Millisecond), took.Round(time.Millisecond))
 	}
-	return resultadoResync{took: took, ok: true, listo: res.Ready}
+	return resultadoResync{took: took, ok: true, listo: res.Ready, arrancada: res.Started}
 }
 
 // resyncArranque pone en hora el invitado id recién arrancado en frío, en
@@ -495,14 +502,14 @@ var (
 	errResyncRechazada = errors.New("connection refused")
 )
 
-func resyncOnce(ctx context.Context, base, kind string) (api.GuestResyncResult, error) {
+func resyncOnce(ctx context.Context, base, kind string, arranque *api.GuestStart) (api.GuestResyncResult, error) {
 	var out api.GuestResyncResult
 	ini := time.Now()
 	ent := make([]byte, api.GuestResyncEntropy)
 	if _, err := rand.Read(ent); err != nil {
 		return out, err
 	}
-	body, err := nuevoCuerpoResync(ent, kind)
+	body, err := nuevoCuerpoResync(api.GuestResync{Entropy: ent, Restore: kind, Start: arranque})
 	if err != nil {
 		return out, err
 	}
@@ -565,8 +572,7 @@ func resyncOnce(ctx context.Context, base, kind string) (api.GuestResyncResult, 
 // el invitado; tomada antes de conectar, sumaba el connect entero (por el
 // reenvío y el vsock de kling-vz/kling-hv), varios ms.
 type cuerpoResync struct {
-	ent  []byte
-	kind string
+	pet api.GuestResync
 	// n es la longitud que se anuncia (Content-Length): la del cuerpo hecho
 	// al crearlo. UnixNano tiene 19 cifras de 2001 a 2286, así que el de
 	// la primera lectura mide lo mismo; si no, se manda el primero.
@@ -575,17 +581,24 @@ type cuerpoResync struct {
 	r     *bytes.Reader
 }
 
-func nuevoCuerpoResync(ent []byte, kind string) (*cuerpoResync, error) {
-	b, err := json.Marshal(api.GuestResync{UnixNano: time.Now().UnixNano(), Entropy: ent, Restore: kind})
+func nuevoCuerpoResync(pet api.GuestResync) (*cuerpoResync, error) {
+	pet.UnixNano = time.Now().UnixNano()
+	b, err := json.Marshal(pet)
 	if err != nil {
 		return nil, err
 	}
-	return &cuerpoResync{ent: ent, kind: kind, n: len(b), listo: b}, nil
+	if len(b) > api.GuestResyncMaxBody && pet.Start != nil {
+		// No cabe en un resync: irá aparte (entregarMaquina).
+		pet.Start = nil
+		return nuevoCuerpoResync(pet)
+	}
+	return &cuerpoResync{pet: pet, n: len(b), listo: b}, nil
 }
 
 func (c *cuerpoResync) Read(p []byte) (int, error) {
 	if c.r == nil {
-		b, err := json.Marshal(api.GuestResync{UnixNano: time.Now().UnixNano(), Entropy: c.ent, Restore: c.kind})
+		c.pet.UnixNano = time.Now().UnixNano()
+		b, err := json.Marshal(c.pet)
 		if err != nil || len(b) != c.n {
 			b = c.listo
 		}

@@ -21,6 +21,12 @@ package api
 // snapshot por imagen.
 const ImageSnapshotBootParam = "kling.imgsnap"
 
+// ImageSnapshotPreloadParam (kling.preload=1), con el anterior: que el agente
+// lea antes los ejecutables del servicio, para que las copias los encuentren en
+// su memoria. Lo pide el host solo si guarda esa memoria una vez y comprimida;
+// si no, el snapshot de node ocuparía 110 MiB en vez de 31.
+const ImageSnapshotPreloadParam = "kling.preload"
+
 // GuestCapLateStart: el agente arrancó con ImageSnapshotBootParam=1, no ha
 // lanzado nada y espera POST GuestStartPath. Solo se anuncia en ese modo.
 const GuestCapLateStart = "late-start"
@@ -42,4 +48,13 @@ const GuestStartMaxBody = 2*MaxMachineEnvBytes + 64<<10
 type GuestStart struct {
 	Env map[string]string `json:"env,omitempty"`
 	Cmd *MachineCmd       `json:"cmd,omitempty"`
+	// Token identifica este arranque dentro de GuestResync.Start: si la
+	// respuesta se pierde y el host repite la petición, el agente reconoce el
+	// que ya aceptó y no lanza el servicio otra vez.
+	Token string `json:"token,omitempty"`
 }
+
+// FreePageOrderBootParam (kling.freeorder=N): el tamaño, 2^N páginas, de los
+// bloques libres de los que el invitado avisa al host (free page reporting).
+// Sin él, el del kernel. El porqué, en internal/machine/globo_informe.go.
+const FreePageOrderBootParam = "kling.freeorder"

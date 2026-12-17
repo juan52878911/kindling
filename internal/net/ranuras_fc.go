@@ -135,6 +135,7 @@ type Fondo struct {
 	parar    chan struct{} // se cierra en Cerrar; para la recogida
 	mu       sync.Mutex
 	listas   []*Ranura
+	apartada *Ranura           // la que Tomar da primero (ver Apartar)
 	tomadas  map[string]tomada // por id: entregado el id, aún sin asignarRed
 	montando map[string]bool   // ns de las que se están creando
 	enCurso  int
@@ -247,15 +248,79 @@ func (f *Fondo) Tomar() *Ranura {
 		f.adapt.anotar(ahora)
 		f.tam = f.adapt.objetivo(ahora)
 	}
-	var r *Ranura
-	if k := len(f.listas); k > 0 {
-		r = f.listas[k-1]
-		f.listas[k-1] = nil
-		f.listas = f.listas[:k-1]
+	r := f.apartada
+	f.apartada = nil
+	if r == nil {
+		r = f.sacarLocked()
+	}
+	if r != nil {
 		f.tomadas[r.ID] = tomada{r: r, en: f.ahora()}
 	}
 	f.reponerLocked()
 	return r
+}
+
+// sacarLocked quita de listas la última, la más reciente. nil si no hay.
+func (f *Fondo) sacarLocked() *Ranura {
+	k := len(f.listas)
+	if k == 0 {
+		return nil
+	}
+	r := f.listas[k-1]
+	f.listas[k-1] = nil
+	f.listas = f.listas[:k-1]
+	return r
+}
+
+// Apartar saca una ranura lista para prepararle algo más (el VMM en espera de
+// internal/machine). Mientras tanto nadie la toma y sigue siendo Propia. Hay
+// que devolverla con Devolver: Cerrar la espera. nil si no hay ninguna.
+func (f *Fondo) Apartar() *Ranura {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.cerrado {
+		return nil
+	}
+	r := f.sacarLocked()
+	if r == nil {
+		return nil
+	}
+	f.montando[r.Net.NS] = true
+	f.wg.Add(1)
+	f.reponerLocked()
+	return r
+}
+
+// Devolver acaba lo que empezó Apartar. Con preparada, la próxima Tomar da esta
+// ranura; sin ella, o con el fondo ya cerrado, se destruye.
+func (f *Fondo) Devolver(r *Ranura, preparada bool) {
+	defer f.wg.Done()
+	f.mu.Lock()
+	delete(f.montando, r.Net.NS)
+	sobra := r
+	if preparada && !f.cerrado {
+		sobra, f.apartada = f.apartada, r
+	}
+	f.mu.Unlock()
+	if sobra != nil {
+		f.destruir(sobra)
+	}
+}
+
+// Retirar destruye la ranura preparada si es la de id y nadie la ha tomado.
+func (f *Fondo) Retirar(id string) {
+	f.mu.Lock()
+	r := f.apartada
+	if r == nil || r.ID != id {
+		f.mu.Unlock()
+		return
+	}
+	f.apartada = nil
+	// Cerrar no acaba hasta que esté destruida.
+	f.montando[r.Net.NS] = true
+	f.wg.Add(1)
+	f.mu.Unlock()
+	f.Devolver(r, false)
 }
 
 // Entregar saca del registro de tomadas la ranura de la máquina id y devuelve
@@ -368,7 +433,7 @@ func (f *Fondo) Recoger() int {
 func (f *Fondo) Propia(ns string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.montando[ns] {
+	if f.montando[ns] || (f.apartada != nil && f.apartada.Net.NS == ns) {
 		return true
 	}
 	for _, r := range f.listas {
@@ -418,6 +483,10 @@ func (f *Fondo) Cerrar() {
 	f.mu.Lock()
 	listas = append(listas, f.listas...)
 	f.listas = nil
+	if f.apartada != nil {
+		listas = append(listas, f.apartada)
+		f.apartada = nil
+	}
 	f.mu.Unlock()
 	for _, r := range listas {
 		f.destruir(r)

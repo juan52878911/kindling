@@ -125,6 +125,7 @@ func nuevoAlmacen(root string, priv *Privileges) *almacenCoW {
 	a.agrandar = func(ctx context.Context, img, dir string, bytes int64) error {
 		return agrandarAlmacen(ctx, a.fs, img, dir, bytes)
 	}
+	a.directo = loopDirecto
 	a.reconfigurar = func(fs string) {
 		a.fs, a.img, a.errFS = fs, filepath.Join(root, imgAlmacen(fs)), nil
 		a.detectarCuota, a.crearDir, a.limitar, a.quitarDir, a.liberarProyectos = nil, nil, nil, nil, nil
@@ -354,17 +355,39 @@ func agrandarAlmacen(ctx context.Context, fs, img, dir string, bytes int64) erro
 	if err != nil {
 		return err
 	}
+	if err := ioctlLoop(loop, ioctlLoopSetCapacity, 0); err != nil {
+		return fmt.Errorf("refreshing the size of %s: %w", loop, err)
+	}
+	if out, err := exec.CommandContext(ctx, ruta, args...).CombinedOutput(); err != nil {
+		return fmt.Errorf("%s: %s", bin, conSalida(err, out))
+	}
+	return nil
+}
+
+// ioctlLoopSetDirectIO es LOOP_SET_DIRECT_IO (lo que hace `losetup --direct-io`).
+const ioctlLoopSetDirectIO = 0x4C08
+
+// loopDirecto hace que el loop del almacén lea y escriba su fichero sin pasar
+// por la caché de páginas. Pasando, cada bloque está dos veces en la RAM del
+// host (en el fichero del almacén y en el que hay dentro) y leerlo en frío
+// cuesta una copia más. fsync llega al disco igual de los dos modos. Si el
+// sistema de ficheros de debajo no puede, el loop sigue como estaba.
+func loopDirecto(dir, img string) error {
+	loop, err := loopDelAlmacen(dir, img)
+	if err != nil {
+		return err
+	}
+	return ioctlLoop(loop, ioctlLoopSetDirectIO, 1)
+}
+
+func ioctlLoop(loop string, orden, arg uintptr) error {
 	l, err := os.OpenFile(loop, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return err
 	}
-	_, _, e := syscall.Syscall(syscall.SYS_IOCTL, l.Fd(), ioctlLoopSetCapacity, 0)
-	l.Close()
-	if e != 0 {
-		return fmt.Errorf("refreshing the size of %s: %w", loop, e)
-	}
-	if out, err := exec.CommandContext(ctx, ruta, args...).CombinedOutput(); err != nil {
-		return fmt.Errorf("%s: %s", bin, conSalida(err, out))
+	defer l.Close()
+	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, l.Fd(), orden, arg); e != 0 {
+		return e
 	}
 	return nil
 }
@@ -585,18 +608,20 @@ func libreAlmacenDir(fs string) func(dir string) (int64, int64, error) {
 
 // espacioBtrfs lee los grupos de BTRFS_IOC_SPACE_INFO del Btrfs montado en dir.
 func espacioBtrfs(dir string) ([]grupoBtrfs, error) {
-	f, err := os.Open(dir)
+	// Sin os.Open, que lo apuntaría en el epoll: esto corre varias veces por
+	// segundo.
+	fd, err := syscall.Open(dir, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, err
+		return nil, &os.PathError{Op: "open", Path: dir, Err: err}
 	}
-	defer f.Close()
+	defer syscall.Close(fd)
 	// struct btrfs_ioctl_space_args: space_slots, total_spaces y luego las
 	// entradas (flags, total_bytes, used_bytes). Hay como mucho una por tipo y
 	// perfil más la reserva global: 16 sobran.
 	const huecos = 16
 	var buf [2 + 3*huecos]uint64
 	buf[0] = huecos
-	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), ioctlBtrfsSpaceInfo, uintptr(unsafe.Pointer(&buf[0]))); e != 0 {
+	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), ioctlBtrfsSpaceInfo, uintptr(unsafe.Pointer(&buf[0]))); e != 0 {
 		return nil, e
 	}
 	n := min(int(buf[1]), huecos)

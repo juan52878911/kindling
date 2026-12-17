@@ -58,9 +58,10 @@ var plazoSoltarCache = 2 * time.Second
 //
 // drop_caches solo suelta lo que no está mapeado: el código de los procesos
 // vivos sigue en memoria. Lo que un proceso NUEVO lea tras el thaw vuelve a
-// entrar desde el disco de la imagen (medido: el primer exec de node tras el
-// thaw, 76 → 152-180 ms; el segundo, igual que antes; la primera petición a
-// un servidor que ya corría, 16 → 19 ms).
+// entrar desde el disco de la imagen; el agente lo pide por adelantado
+// (pkg/guest/lectura_previa.go). Medido: el primer exec de node tras el thaw,
+// 109-118 → 152-160 ms; el de python, igual; el segundo, igual que antes; la
+// primera petición a un servidor que ya corría, 16 → 19 ms.
 //
 // No al guardar un dorado: ahí la caché la comparten todas las copias a
 // través del mem.file, y soltarla hace que cada copia la vuelva a leer en su
@@ -143,14 +144,46 @@ func apretarAntesDeVolcar(ctx context.Context, c *fc.Client, mc *api.Machine) in
 	// A la línea base y no a 0, como squeeze: con techo (mem_max) el globo
 	// retiene la diferencia. Sin cancelar: el volcado sigue aunque el cliente
 	// se haya ido, y un globo inflado en el dorado lo heredarían las copias.
-	if err := c.PatchBalloon(context.WithoutCancel(ctx), globoBase(mc)); err != nil {
+	base := globoBase(mc)
+	if err := c.PatchBalloon(context.WithoutCancel(ctx), base); err != nil {
 		log.Printf("warning: %s: could not deflate the balloon before the dump: %v", mc.ID[:12], err)
+	} else {
+		esperarDesinflado(ctx, c, base)
 	}
 	return max(entregado, 0)
 }
 
+// plazoDesinflado acota la espera de esperarDesinflado. Pasado, se vuelca igual.
+const plazoDesinflado = 300 * time.Millisecond
+
+// esperarDesinflado espera a que el invitado recupere las páginas del globo.
+//
+// Pausarlo antes deja el desinflado a medias DENTRO del volcado: cada thaw y
+// cada copia lo termina por su cuenta al reanudar, y devolver una página a la
+// lista de libres escribe en su struct page. En un invitado de 256 MiB son 1,5
+// MiB de memoria propia por copia, casi la mitad de lo que ensuciaba una recién
+// restaurada.
+func esperarDesinflado(ctx context.Context, c *fc.Client, baseMiB int) {
+	ctx, cancel := context.WithTimeout(ctx, plazoDesinflado)
+	defer cancel()
+	t := time.NewTicker(2 * time.Millisecond)
+	defer t.Stop()
+	for {
+		if s, err := c.BalloonStats(ctx); err != nil || s.ActualMiB <= baseMiB {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
 // esperarGlobo espera, como mucho plazo, a que el globo se acerque al
-// objetivo, y devuelve a cuánto llegó (ActualMiB) según el invitado.
+// objetivo, y devuelve a cuánto llegó (ActualMiB) según el invitado. Los
+// últimos MiB no se esperan: el driver, al quedarse sin páginas libres, duerme
+// 200 ms antes de seguir.
 func esperarGlobo(ctx context.Context, c *fc.Client, targetMiB int, plazo time.Duration) int {
 	deadline := time.Now().Add(plazo)
 	actual := 0
@@ -168,7 +201,7 @@ func esperarGlobo(ctx context.Context, c *fc.Client, targetMiB int, plazo time.D
 		select {
 		case <-ctx.Done():
 			return actual
-		case <-time.After(50 * time.Millisecond):
+		case <-time.After(5 * time.Millisecond):
 		}
 	}
 }
