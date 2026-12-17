@@ -214,6 +214,9 @@ escenario() { # $1 = nombre, $2.. = entorno del daemon
 
   k rm -f "$n" >/dev/null 2>&1; sleep 1
   igual "schema 1 s after rm" "$(esquema)" 1
+  # Con el daemon parado: mientras corre, el VMM de repuesto tiene su
+  # directorio en machines/, y al parar se lo lleva.
+  parar
   igual "leftovers in machines/" "$(sudo sh -c "ls -A '$R/machines' 2>/dev/null | wc -l")" 0
   igual "leftovers in cow/m/" "$(sudo sh -c "ls -A '$R/cow/m' 2>/dev/null | wc -l")" 0
   local pan; pan=$(grep -c "panic" "$TMPC/daemon.log" || true)

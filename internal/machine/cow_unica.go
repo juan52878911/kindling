@@ -8,7 +8,7 @@ package machine
 // original, que mapean sus copias, y su espejo en el almacén, del que se clona
 // la de una copia descongelada (cow_memoria.go). Aquí el original se cambia
 // por un enlace al espejo, que además Btrfs guarda comprimido con zstd. El
-// snapshot de node baja así de 2×110 MiB a 51.
+// snapshot de node baja así de 2×110 MiB a unos 60.
 //
 // Solo los snapshots por imagen: si el almacén se pierde, se vuelven a hacer
 // solos. Un dorado del usuario no se puede rehacer y conserva su original.

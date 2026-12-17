@@ -200,8 +200,7 @@ func (m *Manager) vueltaVigiaAlmacen(ctx context.Context, v *vigia) bool {
 // contiene dice si el overlay de la máquina id vive en el almacén: su
 // machines/<id>/overlay.ext4 es un enlace que apunta dentro de a.dir.
 func (a *almacenCoW) contiene(id string) bool {
-	dest, err := os.Readlink(filepath.Join(a.root, "machines", id, "overlay.ext4"))
-	return err == nil && strings.HasPrefix(filepath.Clean(dest), a.dir+string(filepath.Separator))
+	return a.enlaza(filepath.Join(a.root, "machines", id, "overlay.ext4"))
 }
 
 // comprobarAlmacenPara dice si la máquina id puede despertarse: si su overlay

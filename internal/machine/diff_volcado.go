@@ -300,6 +300,16 @@ const ioctlFICLONERANGE = 0x4020940d
 // thaw sin reflink (el disco lo paga solo mientras la copia corre). t, si no
 // es nil, suma lo que costaron el almacén y su espejo (memoriaEnAlmacen).
 func (m *Manager) prepararMemoriaDesdeDiff(ctx context.Context, mc *api.Machine, dir, base string, t *tiemposMemoria) (string, error) {
+	if !existe(base) && m.alm != nil && m.alm.enlaza(base) {
+		// Su única copia está en el almacén (cow_unica.go), que no se montó al
+		// arrancar el daemon.
+		m.alm.mu.Lock()
+		err := m.alm.asegurarMontado(ctx)
+		m.alm.mu.Unlock()
+		if err != nil {
+			return "", fmt.Errorf("the memory of its image snapshot is in the copy-on-write store, which can't be mounted: %w", err)
+		}
+	}
 	if !existe(base) {
 		return "", fmt.Errorf("it was frozen as a diff against the golden snapshot's memory (%s), which is gone", base)
 	}

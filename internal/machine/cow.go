@@ -755,21 +755,30 @@ func (a *almacenCoW) montarSiExiste(ctx context.Context) {
 	}
 }
 
-// enUso dice si alguna máquina tiene su overlay en el almacén: su
-// machines/<id>/overlay.ext4 es un enlace que apunta dentro de a.dir. Ante la
-// duda (no se puede leer machines/), sí.
+// enUso dice si alguna máquina necesita el almacén: su disco o su volcado son
+// enlaces a él, o su volcado va sobre la memoria de un snapshot por imagen que
+// solo está ahí (cow_unica.go). Ante la duda (no se puede leer machines/), sí.
 func (a *almacenCoW) enUso() bool {
 	entradas, err := os.ReadDir(filepath.Join(a.root, "machines"))
 	if err != nil {
 		return !os.IsNotExist(err)
 	}
 	for _, e := range entradas {
-		dest, err := os.Readlink(filepath.Join(a.root, "machines", e.Name(), "overlay.ext4"))
-		if err == nil && strings.HasPrefix(filepath.Clean(dest), a.dir+string(filepath.Separator)) {
+		dir := filepath.Join(a.root, "machines", e.Name())
+		if a.enlaza(filepath.Join(dir, "overlay.ext4")) || a.enlaza(filepath.Join(dir, "mem.file")) {
+			return true
+		}
+		if base := leerSello(dir).DiffBase; base != "" && a.enlaza(base) {
 			return true
 		}
 	}
 	return false
+}
+
+// enlaza dice si ruta es un enlace a algo del almacén, esté montado o no.
+func (a *almacenCoW) enlaza(ruta string) bool {
+	dest, err := os.Readlink(ruta)
+	return err == nil && strings.HasPrefix(filepath.Clean(dest), a.dir+string(filepath.Separator))
 }
 
 // desechar desmonta (si está montado) y borra la imagen del almacén. Solo

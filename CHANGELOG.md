@@ -99,6 +99,7 @@ Binaries for every release are on the [Releases](https://github.com/juan52878911
   - The first new process after a thaw gets its files read ahead. On `-fresh` node machines it is still slower than before #356 (63 → 93-101 ms), in exchange for 81 → 29 MiB per frozen machine.
   - The daemon sleeps when no machine runs: 73 → 5 wakeups per second.
   - A frozen machine's VMM is killed after its dump is sealed, not before: killing the daemon during a freeze no longer loses the machine's memory, and a dump that can't be sealed leaves the machine running instead of failed. After a freeze or a commit cut by a daemon restart, the next freeze dumps all the memory.
+  - A copy-on-write store that can't be mounted is no longer removed while a frozen machine's dump, or the image snapshot it builds on, lives in it.
 - Round 9 behaviour changes:
   - `-wait` on model builds and deploys defaults to a deadline that grows with the model's size instead of a fixed one.
   - The credential store moves to version 4 once a credential uses `upstream`; an older kling refuses it instead of misreading it.
