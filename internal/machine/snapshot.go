@@ -2015,6 +2015,9 @@ func (m *Manager) runFromUna(ctx context.Context, req api.RunRequest, ai *arranq
 		// cambie por la de esta instancia. En esa ruta, dentro del jail, va la
 		// copia propia de la instancia (mismo contenido): el dorado, que es de
 		// root y de solo lectura para el VMM, no se le expone nunca.
+		if espejo := m.memoriaUnica(req.From); espejo != "" {
+			precargarEnFondo(ctx, espejo, precargarDespertar)
+		}
 		pid, sock, enCg, err = m.spawnJailed(id, netcfg, cg, func() error {
 			if err := m.prepareJail(id, toLink...); err != nil {
 				return err

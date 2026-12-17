@@ -142,6 +142,24 @@ func TestSnapshotImagenPrepNoLlevaNadaDeLaMaquina(t *testing.T) {
 	}
 }
 
+// La lectura previa engorda el snapshot: solo se pide si su memoria se guarda
+// una vez. Sin almacén (o con jailer bloqueado, o tras no poder montar), no.
+func TestSnapshotImagenLecturaPreviaSoloConUnaCopia(t *testing.T) {
+	lee := " " + api.ImageSnapshotPreloadParam + "=1"
+	if got := imgSnapBootArg(false, true); got != "" {
+		t.Errorf("una máquina normal lleva %q", got)
+	}
+	if got := imgSnapBootArg(true, false); got == "" || strings.Contains(got, lee) {
+		t.Errorf("sin copia única: %q", got)
+	}
+	if got := imgSnapBootArg(true, true); !strings.Contains(got, lee) {
+		t.Errorf("con copia única: %q", got)
+	}
+	if managerConImagen(t, "img").puedeUnica() {
+		t.Error("sin almacén no hay copia única")
+	}
+}
+
 // Y la otra mitad: commit vuelve a mirarlo con el cerrojo tomado, por si a
 // la máquina de preparación le llegó algo entre medias.
 func TestSnapshotImagenComprobarPrep(t *testing.T) {

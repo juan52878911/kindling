@@ -21,6 +21,12 @@ package api
 // snapshot por imagen.
 const ImageSnapshotBootParam = "kling.imgsnap"
 
+// ImageSnapshotPreloadParam (kling.preload=1), con el anterior: que el agente
+// lea antes los ejecutables del servicio, para que las copias los encuentren en
+// su memoria. Lo pide el host solo si guarda esa memoria una vez y comprimida;
+// si no, el snapshot de node ocuparía 110 MiB en vez de 31.
+const ImageSnapshotPreloadParam = "kling.preload"
+
 // GuestCapLateStart: el agente arrancó con ImageSnapshotBootParam=1, no ha
 // lanzado nada y espera POST GuestStartPath. Solo se anuncia en ese modo.
 const GuestCapLateStart = "late-start"

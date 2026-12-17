@@ -49,8 +49,14 @@ func snapshotConAlmacen(t *testing.T) (*Manager, claveImagen, string) {
 // original no se toca y no se vuelve a intentar.
 func TestUnicaCopiaDeLaMemoria(t *testing.T) {
 	m, c, src := snapshotConAlmacen(t)
+	if !m.puedeUnica() {
+		t.Error("con el almacén montado y jailer, puedeUnica dice que no")
+	}
 	err := m.unicaCopia(context.Background(), c.nombre())
 	if os.Geteuid() != 0 {
+		if m.puedeUnica() {
+			t.Error("tras no poder montar, puedeUnica sigue diciendo que sí")
+		}
 		if fi, lerr := os.Lstat(src); err == nil || lerr != nil || !fi.Mode().IsRegular() || !m.sinUnica.Load() {
 			t.Fatalf("sin poder montar: err=%v lstat=%v/%v sinUnica=%v", err, fi, lerr, m.sinUnica.Load())
 		}

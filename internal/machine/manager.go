@@ -2661,7 +2661,7 @@ func (m *Manager) boot(ctx context.Context, id string, vcpus, memMiB, memMaxMiB 
 	}
 	args := bootArgs(attachments(vols), allowExec, layerDev, ipv6Stack, n != nil && m.redDelAgente(id)) + envBootArg(len(env) > 0) +
 		cmdBootArg(comando) + volWaitBootArg(m.esperaVolumenDe(id)) + shareWaitBootArg(shareWait) +
-		imgSnapBootArg(m.esPrepImagen(id)) + informeBootArg(max(memMiB, memMaxMiB))
+		imgSnapBootArg(m.esPrepImagen(id), m.puedeUnica()) + informeBootArg(max(memMiB, memMaxMiB))
 	anidada := m.anidadaDe(id)
 	if err := c.SetBootSource(ctx, fc.BootSource{KernelImagePath: m.kernelDe(anidada), BootArgs: args}); err != nil {
 		return pid, err
@@ -3519,7 +3519,7 @@ func (m *Manager) prepararSiguienteThaw(ctx context.Context, mc *api.Machine, di
 		} else {
 			precargarComo(context.Background(), full, memPath)
 			if !alDia {
-				precargarEnFondo(context.Background(), full)
+				precargarEnFondo(context.Background(), full, precargar)
 			}
 		}
 	case allocatedBytes(memPath) > cacheTibiaMaxBytes:
@@ -4334,8 +4334,19 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 	// invitado no toca todo al despertar, y leerla entera competiría con el
 	// resto del host por el disco. Y solo si hay turno (precargasMax).
 	// Una recién descomprimida ya está entera en la caché.
-	if sl.Comprimido == nil && allocatedBytes(memPath) <= precargaMaxBytes {
-		precargarEnFondo(ctxPrecarga, memPath)
+	//
+	// Primero lo que se toca al despertar. El resto, seguido si es poco y, si
+	// no, cuando la máquina ya contesta: a la vez le quita disco y CPU (node en
+	// frío, 110 MiB: ~6 ms más de thaw).
+	ocupa := allocatedBytes(memPath)
+	precargable := sl.Comprimido == nil && ocupa <= precargaMaxBytes
+	restoDespues := precargable && lecturaAsincrona && ocupa > precargaJuntaMax
+	if precargable {
+		leer := precargarThaw
+		if restoDespues {
+			leer = precargarDespertar
+		}
+		precargarEnFondo(ctxPrecarga, memPath, leer)
 	}
 
 	// Puerta de arranque: descongelar es cargar un snapshot en KVM —mapear su
@@ -4627,6 +4638,9 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 	}
 	<-credsHechas
 	crono.marca(&crono.p.ResyncMS) // con la entrega de credenciales, que va a la vez
+	if restoDespues {
+		precargarEnFondo(ctxPrecarga, memPath, precargar)
+	}
 
 	// Reaplicar el techo de CPU: el firecracker de una máquina descongelada es un
 	// proceso NUEVO (spawn), así que su pertenencia al cgroup no sobrevive al ciclo

@@ -253,7 +253,9 @@ func (a *Agent) FinishBoot() {
 		if a.tardio {
 			// Ni entorno, ni comando, ni servicio: los trae POST
 			// /machine/start (arranque_tardio.go).
-			a.precalentarImagen()
+			if cmdlineParams().values[api.ImageSnapshotPreloadParam] == "1" {
+				a.precalentarImagen()
+			}
 			log.Printf("machine start: waiting for the host (%s=1)", api.ImageSnapshotBootParam)
 			close(a.preparado)
 			return

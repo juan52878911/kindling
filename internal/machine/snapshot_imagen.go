@@ -262,9 +262,13 @@ func (m *Manager) esPrepImagenNombre(nombre string) bool {
 }
 
 // imgSnapBootArg es el parámetro del kernel de la máquina de preparación.
-func imgSnapBootArg(prep bool) string {
-	if !prep {
+// leerAntes: que lea los ejecutables del servicio (puedeUnica).
+func imgSnapBootArg(prep, leerAntes bool) string {
+	switch {
+	case !prep:
 		return ""
+	case leerAntes:
+		return " " + api.ImageSnapshotBootParam + "=1 " + api.ImageSnapshotPreloadParam + "=1"
 	}
 	return " " + api.ImageSnapshotBootParam + "=1"
 }

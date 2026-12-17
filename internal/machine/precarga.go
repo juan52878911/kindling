@@ -135,17 +135,84 @@ const precargasMax = 4
 // precargasEnCurso cuenta las precargas de thaw que corren (precargarEnFondo).
 var precargasEnCurso atomic.Int32
 
-// precargarEnFondo lanza precargar de path en segundo plano si hay turno
-// (precargasMax), y dice si lo lanzó. La precarga para cuando ctx se cancela:
-// quien la lanza lo cancela si el thaw aborta.
-func precargarEnFondo(ctx context.Context, path string) bool {
+// precargarEnFondo lanza leer (precargar, precargarThaw…) sobre path en segundo
+// plano si hay turno (precargasMax), y dice si lo lanzó. La precarga para
+// cuando ctx se cancela: quien la lanza lo cancela si el thaw aborta.
+func precargarEnFondo(ctx context.Context, path string, leer func(context.Context, string) int64) bool {
 	if precargasEnCurso.Add(1) > precargasMax {
 		precargasEnCurso.Add(-1)
 		return false
 	}
 	go func() {
 		defer precargasEnCurso.Add(-1)
-		precargar(ctx, path)
+		leer(ctx, path)
 	}()
 	return true
+}
+
+// zonasDespertar es lo que un invitado toca al despertar, en MiB desde el
+// principio de su memoria o, en negativo, desde el final: abajo el núcleo y lo
+// primero que repartió, arriba del todo sus tablas. Lo de en medio es sobre
+// todo caché de ejecutables, que hará falta más tarde o nunca.
+//
+// Lo fija el núcleo del invitado y no la imagen: medido con 6.1 y 256 MiB, en
+// alpine, node y python sale lo mismo, 18-20 MiB. Con otro núcleo se pediría de
+// más o de menos, y solo costaría tiempo: lo que falte lo lee quien lo toque.
+var zonasDespertar = [][2]int64{
+	{-8, -5}, {-2, 0}, {0, 10}, {16, 21}, {24, 35}, // casi todo
+	{-5, -2}, {10, 16}, {21, 24}, {35, 40}, // páginas sueltas
+}
+
+// precargarDespertar pide de golpe esas zonas, sin esperar a que lleguen:
+// tienen que estar antes de que el VMM acabe de arrancar, y leídas una tras
+// otra no llegan (en el almacén comprimido, ~100 µs cada 128 KiB). Devuelve los
+// bytes pedidos. Donde no se puede pedir sin esperar, es precargar.
+func precargarDespertar(ctx context.Context, path string) int64 {
+	if !lecturaAsincrona {
+		return precargar(ctx, path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return 0
+	}
+	tam := fi.Size()
+	var pedidos int64
+	for _, z := range zonasDespertar {
+		off, hasta := z[0]<<20, z[1]<<20
+		if z[0] < 0 {
+			off, hasta = tam+off, tam+hasta
+		}
+		for off = max(off, 0); off < min(hasta, tam); {
+			ini, fin := siguientesDatos(f, off, tam)
+			fin = min(fin, hasta)
+			for p := ini; p < fin; p += precargaTrozo {
+				if ctx.Err() != nil {
+					return pedidos
+				}
+				n := min(precargaTrozo, fin-p)
+				pedirLectura(f, p, n)
+				pedidos += n
+			}
+			off = max(fin, ini)
+		}
+	}
+	return pedidos
+}
+
+// precargaJuntaMax: hasta aquí el volcado entero se lee seguido de lo del
+// despertar. Por encima, lo demás espera a que la máquina conteste.
+const precargaJuntaMax = 64 << 20
+
+// precargarThaw es precargarDespertar y, seguido, el resto.
+func precargarThaw(ctx context.Context, path string) int64 {
+	if !lecturaAsincrona {
+		return precargar(ctx, path)
+	}
+	precargarDespertar(ctx, path)
+	return precargar(ctx, path)
 }

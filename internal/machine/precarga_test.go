@@ -1,6 +1,7 @@
 package machine
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -55,7 +56,7 @@ func TestPrecargarEnFondoTieneTope(t *testing.T) {
 	}
 	lanzadas := 0
 	for range 4 * precargasMax {
-		if precargarEnFondo(context.Background(), fifo) {
+		if precargarEnFondo(context.Background(), fifo, precargar) {
 			lanzadas++
 		}
 	}
@@ -92,4 +93,48 @@ func soltarDeCache(t *testing.T, path string) {
 		t.Fatal(err)
 	}
 	dropCache(path)
+}
+
+// precargarDespertar pide solo sus zonas, sin pasarse del fichero aunque sea
+// más corto que ellas.
+func TestPrecargarDespertarPideSusZonas(t *testing.T) {
+	if !lecturaAsincrona {
+		t.Skip("aquí precargarDespertar es precargar")
+	}
+	const mib = 1 << 20
+	lleno := func(tam int64) string {
+		ruta := filepath.Join(t.TempDir(), "mem")
+		if err := os.WriteFile(ruta, bytes.Repeat([]byte{1}, int(tam)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		dropCache(ruta)
+		return ruta
+	}
+	for _, c := range []struct{ tam, quiero int64 }{
+		{64 * mib, (3 + 2 + 10 + 5 + 11) * mib},
+		{20 * mib, (3 + 2 + 10 + 4) * mib},
+		{mib + 1, 2 * (mib + 1)}, // la del final y la del principio son la misma
+		{0, 0},
+	} {
+		ruta := lleno(c.tam)
+		if n := precargarDespertar(context.Background(), ruta); n != c.quiero {
+			t.Errorf("fichero de %d bytes: pidió %d, quería %d", c.tam, n, c.quiero)
+		}
+	}
+	// De un fichero disperso, solo los datos.
+	ruta := lleno(mib)
+	if err := os.Truncate(ruta, 256*mib); err != nil {
+		t.Fatal(err)
+	}
+	if n := precargarDespertar(context.Background(), ruta); n != mib {
+		t.Errorf("disperso con 1 MiB de datos: pidió %d bytes", n)
+	}
+	ctx, cortar := context.WithCancel(context.Background())
+	cortar()
+	if n := precargarDespertar(ctx, ruta); n != 0 {
+		t.Errorf("con el thaw abortado pidió %d bytes", n)
+	}
+	if n := precargarDespertar(context.Background(), "/no/existe"); n != 0 {
+		t.Errorf("de un fichero que no está: %d", n)
+	}
 }

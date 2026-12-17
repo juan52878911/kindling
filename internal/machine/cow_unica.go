@@ -62,11 +62,17 @@ func comprimirEspejos(dir string) {
 	_ = syscall.Setxattr(dir, xattrComprimir, []byte(algoritmoEspejos), 0)
 }
 
+// puedeUnica dice si la memoria de un snapshot por imagen se puede guardar una
+// sola vez, en el almacén.
+func (m *Manager) puedeUnica() bool {
+	return m.alm != nil && m.cow.actual() == cowModoStore && m.jailerJailed && m.JailerBlocked == "" &&
+		congelarEnDiff() && !m.sinUnica.Load()
+}
+
 // unicaCopia deja la memoria del snapshot por imagen name solo en el almacén.
 // Si no puede, el original sigue donde estaba.
 func (m *Manager) unicaCopia(ctx context.Context, name string) error {
-	if m.alm == nil || m.cow.actual() != cowModoStore || !m.jailerJailed || m.JailerBlocked != "" ||
-		!congelarEnDiff() || m.sinUnica.Load() {
+	if !m.puedeUnica() {
 		return nil
 	}
 	src := filepath.Join(m.snapDir(name), "mem.file")
@@ -213,17 +219,18 @@ func enHiloDesechable(f func() error) error {
 	return <-c
 }
 
-// precargarUnica lee por delante la memoria del snapshot snap si está solo en
-// el almacén y salió de la caché. Comprimida, cada fallo de página del invitado
-// descomprime 128 KiB y lo hace él solo; aquí, varios hilos a la vez. Con la
-// máquina ya contestando: antes, competía con los fallos de su despertar.
+// precargarUnica lee por delante el resto de la memoria del snapshot snap si
+// está solo en el almacén y salió de la caché. Comprimida, cada fallo de página
+// del invitado descomprime 128 KiB y lo hace él solo; aquí, varios hilos a la
+// vez. Con la máquina ya contestando: lo que toca al despertar ya lo trajo
+// precargarDespertar, y esto competiría con ello.
 func (m *Manager) precargarUnica(snap string) {
 	espejo := m.memoriaUnica(snap)
 	if espejo == "" {
 		return
 	}
 	go func() {
-		if bytesEnCache(espejo) < allocatedBytes(espejo)/4 {
+		if bytesEnCache(espejo) < allocatedBytes(espejo)/4*3 {
 			m.precargarDoradoEnFondo(espejo)
 		}
 	}()
