@@ -278,8 +278,10 @@ func TestArranqueRepetidoEnElResync(t *testing.T) {
 	if resync(ido, "m1").Started {
 		t.Fatal("aceptó el arranque de un host que ya no espera")
 	}
-	if !resync(context.Background(), "m1").Started || !resync(context.Background(), "m1").Started {
-		t.Fatal("no aceptó el arranque, o no reconoció el repetido")
+	for _, caso := range []string{"no aceptó el arranque", "no reconoció el repetido"} {
+		if !resync(context.Background(), "m1").Started {
+			t.Fatal(caso)
+		}
 	}
 	if resync(context.Background(), "m2").Started {
 		t.Fatal("aceptó el arranque de otra máquina")

@@ -14,6 +14,5 @@ type vmmsEspera struct{}
 
 func (m *Manager) reponerVMMEsperaLuego()                      { _ = m.vmmEspera }
 func (m *Manager) tomarVMMEspera(string, *knet.Net) *vmmEspera { return nil }
-func (m *Manager) descartarVMMEspera(string)                   {}
 
 func (m *Manager) barrerJails() {}
