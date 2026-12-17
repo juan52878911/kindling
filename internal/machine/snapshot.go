@@ -2018,11 +2018,12 @@ func (m *Manager) runFromUna(ctx context.Context, req api.RunRequest, ai *arranq
 		if espejo := m.memoriaUnica(req.From); espejo != "" {
 			precargarEnFondo(ctx, espejo, precargarDespertar)
 		}
-		pid, sock, enCg, err = m.spawnJailed(id, netcfg, cg, func() error {
+		unica := ""
+		pid, sock, enCg, err = m.spawnJailed(id, netcfg, cg, func() (err error) {
 			if err := m.prepareJail(id, toLink...); err != nil {
 				return err
 			}
-			if err := m.prepararUnica(id, req.From); err != nil {
+			if unica, err = m.prepararUnica(id, req.From); err != nil {
 				return err
 			}
 			return m.linkComo(id, filepath.Join(snapDir, "overlay.ext4"), overlay)
@@ -2034,7 +2035,7 @@ func (m *Manager) runFromUna(ctx context.Context, req api.RunRequest, ai *arranq
 		if err := m.waitSocket(ctx, c, id, pid); err != nil {
 			return abortar(err)
 		}
-		if err := m.montarUnica(id, pid, req.From); err != nil {
+		if err := m.montarUnica(id, pid, unica); err != nil {
 			return abortar(err)
 		}
 	} else {

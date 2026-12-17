@@ -1277,14 +1277,21 @@ func (a *almacenCoW) barrer(viva func(id string) bool, overlayDorado, memoriaDor
 			continue
 		}
 		vigente := claveBase(fi) + ".ext4"
-		vigenteMem := ""
+		// Sin saber cuál es la buena (memoria sin leer, o un enlace que no se
+		// reconoce) no se toca ninguna: puede ser la única copia.
+		vigenteMem, conocida := "", true
 		if unico := a.espejoUnico(e.Name(), memoriaDorado(e.Name())); unico != "" {
 			vigenteMem = filepath.Base(unico)
-		} else if fm, err := os.Stat(memoriaDorado(e.Name())); err == nil {
+		} else if fm, err := os.Lstat(memoriaDorado(e.Name())); err == nil && fm.Mode().IsRegular() {
 			vigenteMem = claveBase(fm) + sufijoBaseMemoria
+		} else if !os.IsNotExist(err) {
+			conocida = false
 		}
 		hijos, _ := os.ReadDir(dir)
 		for _, h := range hijos {
+			if !conocida && strings.HasSuffix(h.Name(), sufijoBaseMemoria) {
+				continue
+			}
 			if h.Name() != vigente && h.Name() != vigenteMem && !a.espejoEnCurso(dir, h.Name()) {
 				_ = os.Remove(filepath.Join(dir, h.Name()))
 			}

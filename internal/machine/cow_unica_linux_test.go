@@ -118,6 +118,20 @@ func TestEspejoUnicoSoloDentroDeSuDirectorio(t *testing.T) {
 		if got := m.memoriaUnica(c.nombre()); got != "" {
 			t.Errorf("%s pasa por copia única: %q", dst, got)
 		}
+		// Ni hace que el barrido tire el espejo que hay.
+		otro := filepath.Join(m.alm.dirBases(c.nombre()), "1-1"+sufijoBaseMemoria)
+		if err := os.MkdirAll(filepath.Dir(otro), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(otro, nil, 0o400); err != nil {
+			t.Fatal(err)
+		}
+		m.alm.barrer(func(string) bool { return false },
+			func(s string) string { return filepath.Join(m.snapDir(s), "overlay.ext4") },
+			func(s string) string { return filepath.Join(m.snapDir(s), "mem.file") })
+		if _, err := os.Lstat(otro); err != nil {
+			t.Errorf("con %s, el barrido se llevó un espejo: %v", dst, err)
+		}
 	}
 }
 

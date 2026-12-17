@@ -87,7 +87,9 @@ func (m *Manager) unicaCopia(ctx context.Context, name string) error {
 	espejo := filepath.Join(m.alm.dirBases(name), claveBase(fi)+sufijoBaseMemoria)
 	fd, err := abrirMontaje(espejo)
 	if err != nil {
-		m.sinUnica.Store(true)
+		if !errors.Is(err, os.ErrNotExist) {
+			m.sinUnica.Store(true)
+		}
 		return fmt.Errorf("this kernel can't hand one file to a running VMM (keeping both copies): %w", err)
 	}
 	_ = syscall.Close(fd)
@@ -99,7 +101,12 @@ func (m *Manager) unicaCopia(ctx context.Context, name string) error {
 	if err := os.Symlink(espejo, tmp); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, src); err != nil {
+	// Con el cerrojo del almacén: barrer y baseMemoria miran dos veces qué es
+	// src, y entre las dos no puede cambiar.
+	m.alm.mu.Lock()
+	err = os.Rename(tmp, src)
+	m.alm.mu.Unlock()
+	if err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
@@ -107,31 +114,34 @@ func (m *Manager) unicaCopia(ctx context.Context, name string) error {
 }
 
 // prepararUnica deja en el jail de id el punto de montaje de la memoria del
-// snapshot snap, si está solo en el almacén. El enlace lo pone prepareJail.
-func (m *Manager) prepararUnica(id, snap string) error {
+// snapshot snap, si está solo en el almacén, y devuelve cuál es. El enlace lo
+// pone prepareJail, y esto va después: si snap se convierte entre medias, en el
+// jail está el original y montar el espejo sobra, pero no estorba.
+func (m *Manager) prepararUnica(id, snap string) (string, error) {
 	espejo := m.memoriaUnica(snap)
 	if espejo == "" {
-		return nil
+		return "", nil
 	}
 	dst := filepath.Join(m.jailRoot(id), espejo)
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
+		return "", err
 	}
-	return os.WriteFile(dst, nil, 0o444)
+	return espejo, os.WriteFile(dst, nil, 0o444)
 }
 
-// montarUnica monta en el VMM pid la memoria del snapshot snap, si está solo
-// en el almacén. Con su API ya abierta: antes, jailer puede no haber acabado de
+// montarUnica monta en el VMM pid la memoria de un snapshot que está solo en el
+// almacén: lo que devolvió prepararUnica. Con su API ya abierta: antes, jailer puede no haber acabado de
 // encerrarlo.
-func (m *Manager) montarUnica(id string, pid int, snap string) error {
-	espejo := m.memoriaUnica(snap)
+func (m *Manager) montarUnica(id string, pid int, espejo string) error {
 	if espejo == "" {
 		return nil
 	}
 	if err := montarEnVMM(pid, m.jailRoot(id), espejo); err != nil {
 		// Los próximos snapshots conservan su original.
-		m.sinUnica.Store(true)
-		return fmt.Errorf("mounting the memory of %s into the jail: %w", snap, err)
+		if !errors.Is(err, os.ErrNotExist) {
+			m.sinUnica.Store(true)
+		}
+		return fmt.Errorf("mounting %s into the jail: %w", filepath.Base(espejo), err)
 	}
 	return nil
 }

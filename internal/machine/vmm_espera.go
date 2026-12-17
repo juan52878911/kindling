@@ -161,7 +161,9 @@ func (m *Manager) lanzarVMMEspera(r *knet.Ranura) (_ *vmmEspera, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err = m.waitSocket(ctx, fc.New(v.sock), r.ID, v.pid); err != nil {
-		_ = v.proc.Kill()
+		if v.proc.Kill() == nil {
+			waitGone(v.pid, 2*time.Second) // su jail y su cgroup se borran a continuación
+		}
 		return nil, err
 	}
 	return v, nil

@@ -48,9 +48,9 @@ func (m *Manager) borrarJail(id string) error {
 func (m *Manager) barrerBindsJail() {}
 
 // La memoria de un snapshot por imagen solo está dos veces con el almacén.
-func comprimirEspejos(string)                                        {}
-func (m *Manager) puedeUnica() bool                                  { return false }
-func (m *Manager) avisarUnica(context.Context, string)               {}
-func (m *Manager) prepararUnica(id, snap string) error               { return nil }
-func (m *Manager) montarUnica(id string, pid int, snap string) error { return nil }
-func (m *Manager) precargarUnica(string)                             {}
+func comprimirEspejos(string)                                          {}
+func (m *Manager) puedeUnica() bool                                    { return false }
+func (m *Manager) avisarUnica(context.Context, string)                 {}
+func (m *Manager) prepararUnica(id, snap string) (string, error)       { return "", nil }
+func (m *Manager) montarUnica(id string, pid int, espejo string) error { return nil }
+func (m *Manager) precargarUnica(string)                               {}

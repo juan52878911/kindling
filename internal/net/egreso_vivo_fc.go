@@ -442,6 +442,7 @@ func vaciarConntrackHost() {
 var conntrackHuerfano struct {
 	mu    sync.Mutex
 	hecho bool
+	dicho bool
 }
 
 // barrerConntrackHuerfano borra los flujos del rango de los enlaces cuya /30 no
@@ -468,7 +469,10 @@ func barrerConntrackHuerfano() {
 		err = errOcupados
 	}
 	if err != nil && !errors.Is(err, errors.ErrUnsupported) {
-		log.Printf("net: WARNING: could not delete orphan conntrack entries (will retry): %v", err)
+		if !conntrackHuerfano.dicho {
+			log.Printf("net: WARNING: could not delete orphan conntrack entries (will retry): %v", err)
+		}
+		conntrackHuerfano.dicho = true
 		return
 	}
 	conntrackHuerfano.hecho = true
