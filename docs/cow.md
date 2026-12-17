@@ -204,7 +204,8 @@ proyecto de XFS (`FS_IOC_FSSETXATTR`) y con eso salirse de la cuota.
   rompería el FICLONE desde la base con `EXDEV`) y un límite duro con `xfs_quota`.
 - **Btrfs**: un subvolumen por instancia con un qgroup de límite referenciado
   (`btrfs quota enable` sobre el almacén, que es del daemon). FICLONE entre subvolúmenes
-  funciona.
+  funciona. Crear, limitar y borrar cada subvolumen va por ioctl; el programa `btrfs`
+  solo se usa al montar el almacén.
 
 Ni XFS ni Btrfs descuentan lo compartido con la base al contar (XFS cuenta los bloques
 enteros; el `rfer` de Btrfs también), así que el límite no puede ser menor que el tamaño
@@ -230,6 +231,26 @@ está; `kling start` la vuelve a arrancar. Un overlay que ya era mayor cuando el
 empezó a vigilar esa ejecución (venía así de otro daemon) se toma como base: no se para,
 pero no puede crecer más. Entre dos vueltas se escapa como mucho lo que el VMM escriba en
 un segundo.
+
+### La memoria de los snapshots por imagen
+
+Para clonar la memoria de un dorado con FICLONE hace falta tenerla en el almacén, así que
+cada una está dos veces en disco: el original en `snapshots/<nombre>/` y su espejo en
+`cow/bases/`. La de un [snapshot por imagen](snapshot-imagen.md) se guarda una sola vez,
+si el almacén es Btrfs y hay jailer: el `mem.file` del snapshot pasa a ser un enlace a su
+espejo, que Btrfs guarda comprimido con zstd (la propiedad `compression` del directorio,
+no una opción de montaje). Los clones comparten esos bloques y lo que escribe cada
+instancia va sin comprimir.
+
+Al VMM le llega ese fichero y ninguno más, montado de solo lectura en su propio espacio
+de montajes (`open_tree`, `mount_setattr` y `move_mount`) cuando ya está encerrado. Si el
+núcleo no lo permite, se conservan las dos copias y el log lo dice. Su digest se comprueba
+igual que antes.
+
+- Si el almacén se pierde, esos snapshots dejan de valer y se preparan otra vez en la
+  siguiente `run -image`. Los dorados de usuario (`kling save`) conservan su original.
+- Un daemon anterior no sabe leerlos: al volver atrás de versión los borra y prepara los
+  suyos, como con cualquier cambio de versión.
 
 ### copy
 

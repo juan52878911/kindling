@@ -1273,6 +1273,9 @@ any swap, `off` disables both; `KLING_IDLE_RECLAIM_AFTER` changes the two minute
 from an older kling need `kling image refresh` first. A machine with little traffic on a
 published port counts as idle too.
 
+On Linux with the jailer, the daemon keeps one empty VMM ready for the next machine (about
+2 MiB; closed after two minutes without use). `KLING_SPARE_VMM=0` turns it off.
+
 ```sh
 kling run -image toolchain -mem 512 -mem-max 2048 -name job
 kling machine resize job -mem 1536   # up or down, without restarting

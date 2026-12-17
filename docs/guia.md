@@ -1346,6 +1346,9 @@ on` usa cualquier swap y `off` apaga las dos cosas; `KLING_IDLE_RECLAIM_AFTER` c
 minutos. Las imágenes de un kling anterior necesitan antes `kling image refresh`. Una máquina
 con poco tráfico en un puerto publicado también cuenta como ociosa.
 
+En Linux con jailer, el daemon deja un VMM lanzado y vacío para la siguiente máquina (unos
+2 MiB; se cierra a los dos minutos sin uso). `KLING_SPARE_VMM=0` lo apaga.
+
 ```sh
 kling run -image toolchain -mem 512 -mem-max 2048 -name trabajo
 kling machine resize trabajo -mem 1536   # sube o baja, sin reiniciar

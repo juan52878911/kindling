@@ -53,16 +53,21 @@ nadie:
   escucha y **no lanza el servicio de la imagen** ni lee MMDS: espera. Lo dice
   en su `/healthz` (`late-start`) y el daemon comprueba además que no hay
   ningún otro proceso vivo (`GET /procs`) antes de volcarla.
-- Con los ejecutables y bibliotecas del servicio ya leídos: el agente los lee
-  antes de decir que está lista, para que las copias los compartan en vez de
-  leer cada una la suya. Topes: 8 s, 192 MiB y 64 ficheros. El snapshot ocupa
-  lo que midan (node: 31 a 163 MiB).
+- Con los ejecutables y bibliotecas del servicio ya leídos, si la memoria del
+  snapshot se guarda una sola vez y comprimida (ver [Dónde viven](#dónde-viven-y-cuánto-ocupan)):
+  el agente los lee antes de decir que está lista (`kling.preload=1`), para que
+  las copias los compartan en vez de leer cada una la suya. De un ELF lee solo
+  lo que el kernel mapea al ejecutarlo. Topes: 8 s, 192 MiB y 64 ficheros. Sin
+  esa copia única no lo pide: el de node ocuparía 110 MiB en vez de 31.
 
 Cada copia, al restaurarse, hace lo mismo que una copia de un dorado (disco
 CoW propio, red propia, `POST /resync`: reloj, CSPRNG del kernel y
 `machine-id` nuevos) y después lo que haría un arranque en frío: el daemon le
-manda su entorno y su comando (`POST /machine/start`, una sola vez por copia) y
-el agente lanza el servicio. Por eso los procesos del servicio nacen después del
+manda su entorno y su comando, una sola vez por copia, y el agente lanza el
+servicio. Van en el mismo `POST /resync`, y el agente los aplica cuando ya ha
+corregido el reloj y los aleatorios; con un agente que no lo sabe hacer, en un
+`POST /machine/start` aparte. La entrega lleva un identificador: si la respuesta
+se pierde y el daemon la repite, el servicio no se lanza dos veces. Por eso los procesos del servicio nacen después del
 resync y siembran sus aleatorios del kernel de esa copia: el problema de los
 dorados con el servicio vivo (los mismos `Math.random`, `random.random()` o
 claves de OpenSSL en todas las copias) no se da aquí. En la medida de arriba,
@@ -124,6 +129,10 @@ $ kling image ls          # una línea al final: "Image snapshots: 1, 48M"
 $ kling status            # "image snaps:  1 · 48M of 1.0G"
 ```
 
+- En Linux, con el almacén CoW en Btrfs y el jailer, su memoria está una sola
+  vez, en el almacén y comprimida con zstd ([cow.md](cow.md#la-memoria-de-los-snapshots-por-imagen));
+  `mem.file` es un enlace. Alpine pasa de 61,5 MiB de disco a 12, python de 62 a
+  15 y node de 62 a 51, con sus ejecutables dentro.
 - Tope de disco: `KLING_IMAGE_SNAPSHOT_MIB` (1024 en macOS, 4096 en Linux).
   Antes de guardar uno y en cada barrido se borran, del menos usado al más,
   los que hagan falta para caber; nunca uno con copias vivas.
@@ -139,8 +148,8 @@ imagen de `GET /images` (capacidad `image-snapshots`, [api.md](api.md)).
 
 ## Lo que queda
 
-- Firecracker usa el mismo camino (es `runFrom`), pero no se ha medido ni
-  probado de punta a punta en Linux.
+- En Mac la memoria del snapshot no se comprime ni lleva los ejecutables del
+  servicio.
 - Las carpetas vivas (`-share … :ro|rw`) se podrían entregar tras restaurar
   como el entorno; hoy esas `run` arrancan en frío.
 - El propio agente (Go) es el único proceso que va en el volcado: su estado de
