@@ -4,10 +4,10 @@ Meta de la primera tanda: hacer el doble de rápido y con la mitad de espacio lo
 
 ## Dónde y cómo se midió
 
-- **Linux.** kling-pve (CT 109), con un daemon privado en `/srv/kt-opt` (socket `/run/kt-opt/kling.sock`), nunca el de systemd. Almacén CoW btrfs de 2 GiB, `KLING_UNPACK=0` (ver «Trampas»). Imagen `alpine:3.20` importada, 256 MiB, 1 vCPU.
-- **Mac.** El M4, con un daemon privado hv en `~/.kbench-opt` y clones APFS de las imágenes de Juan (`alpine-3-20`).
+- **Linux.** el laboratorio (un contenedor LXC con KVM), con un daemon privado en `/srv/kt-opt` (socket `/run/kt-opt/kling.sock`), nunca el de systemd. Almacén CoW btrfs de 2 GiB, `KLING_UNPACK=0` (ver «Trampas»). Imagen `alpine:3.20` importada, 256 MiB, 1 vCPU.
+- **Mac.** El M4, con un daemon privado hv en `~/.kbench-opt` y clones APFS de las imágenes ya importadas (`alpine-3-20`).
 - **Banco.** `bench.py` cronometra desde el cliente: `run` en frío, `run` desde imagen con snapshot, `exec` (CLI y API), freeze, thaw, pause/resume, save, `run -from` y fork, cada uno «hasta exec» cuando aplica. Da p50 y p95.
-- **A/B.** `ab.sh` alterna dos binarios sobre la misma máquina, en tres rondas de 10 ciclos freeze → thaw → exec, y saca medianas de cliente y fases del despertar (`thaw -json`). En kling-pve el disco lo comparten las VMs del gateway y su ruido cambia de una hora a otra. Por eso **solo cuentan las cifras alternadas**: dos bancos seguidos no se comparan en lo que escribe a disco.
+- **A/B.** `ab.sh` alterna dos binarios sobre la misma máquina, en tres rondas de 10 ciclos freeze → thaw → exec, y saca medianas de cliente y fases del despertar (`thaw -json`). En el laboratorio el disco lo comparten las VMs del gateway y su ruido cambia de una hora a otra. Por eso **solo cuentan las cifras alternadas**: dos bancos seguidos no se comparan en lo que escribe a disco.
 - **Traza.** `KLING_FREEZE_TRACE=1` (nuevo, va en #349 y #351) deja en el log del daemon lo que tarda cada paso del freeze. De ahí salieron casi todas las ideas de esta tanda.
 
 ## Línea base
@@ -30,7 +30,7 @@ Mac, hv, alpine, N=15 (`exec` N=200), ms:
 | run -from hasta exec | 34,0 | 36,5 |
 | fork | 146,1 | 151,9 |
 
-Linux, kling-pve, `main` (ba722dfe), N=10, ms. El ruido de disco del lab mueve freeze, save y fork entre ejecuciones (freeze de 630 a 1150 ms en la misma tarde):
+Linux, laboratorio, `main` (ba722dfe), N=10, ms. El ruido de disco del lab mueve freeze, save y fork entre ejecuciones (freeze de 630 a 1150 ms en la misma tarde):
 
 | operación | p50 | p95 |
 |---|---|---|
@@ -60,7 +60,7 @@ Cada PR cumple el mismo listón: la seguridad y la fiabilidad que kindling tiene
 | #351 | el VMM muere en paralelo con el perforado, la precarga y la memoria de #349; el sello lo sigue esperando | sola: freeze −5 ms en una copia de un dorado y −20 ms en un volcado completo. Con #349 se lleva sus +24 ms |
 | #353 | Go 1.27.5 en CI y releases (GO-2026-7052) | ninguna: sin ella el CI de todas las PRs, y el de `main`, falla en `govulncheck` |
 
-Las tres de código juntas frente a `main`, alternadas en kling-pve (3 rondas × 10, medianas en ms):
+Las tres de código juntas frente a `main`, alternadas en el laboratorio (3 rondas × 10, medianas en ms):
 
 | máquina | operación | main | con las 3 | |
 |---|---|---|---|---|
@@ -93,7 +93,7 @@ La primera versión de esta tanda era más rápida y menos segura. Tres cosas no
 - **Mac.** Ninguna de las cuatro cambia nada en kling-hv (A/B alternado: freeze 71 → 71 ms, thaw 28,9 → 29,2 ms). Allí no hay almacén ni perforado, y matar kling-hv ya cuesta 0 ms. El freeze del Mac es el volcado de kling-hv (43 ms) más el `F_FULLFSYNC` del sello (10-13 ms). Este último es una garantía de durabilidad y no se toca.
 - **Arranque del CLI en Mac.** `kling version` tarda 6 ms frente a los 2,1 de un hola mundo en Go. crypto/x509 enlaza CoreFoundation/Security (~0,9 ms) y los `init` de paquetes suman ~1 ms. Como mucho se rascaría 1 ms de los 5,8 del `exec` por CLI. Por la API, `exec` ya va en 0,32 ms. No se hizo.
 - **Pool de procesos kling-hv precalentados.** Estimado en ~5 ms del thaw, de 28. `sandbox_init` (~9 ms) es seguridad y se queda. Sin hacer.
-- **Los bancos seguidos en kling-pve** no valen para freeze, save ni fork: entre una ejecución y la siguiente el disco del host cambia de carga. Hay que medir siempre alternando.
+- **Los bancos seguidos en el laboratorio** no valen para freeze, save ni fork: entre una ejecución y la siguiente el disco del host cambia de carga. Hay que medir siempre alternando.
 
 ## Lo siguiente
 
@@ -108,7 +108,7 @@ Por ganancia esperada:
 
 ## Segunda tanda: espacio (2026-12-14)
 
-Meta: la mitad de disco y de RAM por máquina en los caminos reales, y diez veces si se podía. Todo se midió en kling-pve con el mismo daemon privado, máquinas de 256 MiB y tres imágenes importadas: `alpine:3.20`, `python:3.12-alpine` y `node:22-alpine`. En el Mac no se midió esta vez.
+Meta: la mitad de disco y de RAM por máquina en los caminos reales, y diez veces si se podía. Todo se midió en el laboratorio con el mismo daemon privado, máquinas de 256 MiB y tres imágenes importadas: `alpine:3.20`, `python:3.12-alpine` y `node:22-alpine`. En el Mac no se midió esta vez.
 
 ### Línea base
 
@@ -154,7 +154,7 @@ Ninguna de las dos toca el jailer, verity, el aislamiento, el egress ni los alea
 
 ### Lo que no funcionó o no se hizo
 
-- **Rootfs por virtio-pmem con DAX.** Quitaría de cada invitado la caché de la imagen: las páginas vendrían de la caché del host, compartida por todas las VMs. En kling-pve Firecracker 1.17 no crea el dispositivo (`KVM_SET_USER_MEMORY_REGION`: EINVAL). Pasa también con `firecracker --no-api` a pelo, en solo lectura o escritura, y con el fichero rellenado a múltiplo de 2 MiB. El i7-8700T tiene 39 bits de dirección física y Firecracker coloca la región de pmem por encima. Hace falta un host con 40 bits o más, y además resolver lo que cambia: se pierde el limitador de E/S del rootfs, el overlay pasa a ser `/dev/vda` (y los volúmenes, que `pkg/guest/volume.go` cuenta desde `vdc`, se mueven), las imágenes con agentes viejos y los caminos de restauración.
+- **Rootfs por virtio-pmem con DAX.** Quitaría de cada invitado la caché de la imagen: las páginas vendrían de la caché del host, compartida por todas las VMs. En el laboratorio Firecracker 1.17 no crea el dispositivo (`KVM_SET_USER_MEMORY_REGION`: EINVAL). Pasa también con `firecracker --no-api` a pelo, en solo lectura o escritura, y con el fichero rellenado a múltiplo de 2 MiB. El i7-8700T tiene 39 bits de dirección física y Firecracker coloca la región de pmem por encima. Hace falta un host con 40 bits o más, y además resolver lo que cambia: se pierde el limitador de E/S del rootfs, el overlay pasa a ser `/dev/vda` (y los volúmenes, que `pkg/guest/volume.go` cuenta desde `vdc`, se mueven), las imágenes con agentes viejos y los caminos de restauración.
 - **Soltar la caché al guardar un dorado.** Medido arriba: peor desde la segunda copia.
 - **`init_on_free=1` en el invitado.** No baja el suelo del volcado.
 - **Esperar tras soltar la caché.** No hace falta: el globo recoge las páginas enseguida.
@@ -170,11 +170,11 @@ Ninguna de las dos toca el jailer, verity, el aislamiento, el egress ni los alea
 
 ## Tercera tanda: volcados comprimidos (2026-12-14)
 
-La pregunta era si compensa comprimir los volcados del freeze (`mem.file`, los diferenciales y el espejo de los snapshots de imagen), con qué algoritmo y a qué coste en el thaw. Se midió en kling-pve con el mismo daemon privado y las mismas máquinas de 256 MiB que en la tanda de espacio, sin #356 (con él, el volcado de node ya parte de 41 MiB).
+La pregunta era si compensa comprimir los volcados del freeze (`mem.file`, los diferenciales y el espejo de los snapshots de imagen), con qué algoritmo y a qué coste en el thaw. Se midió en el laboratorio con el mismo daemon privado y las mismas máquinas de 256 MiB que en la tanda de espacio, sin #356 (con él, el volcado de node ya parte de 41 MiB).
 
 ### Algoritmo
 
-Fuera de línea, sobre volcados reales de kling-pve:
+Fuera de línea, sobre volcados reales del laboratorio:
 
 | | ratio | comprime | descomprime |
 |---|---|---|---|
@@ -231,7 +231,7 @@ Meta: diez veces menos RAM real del host por máquina viva, y como mínimo la mi
 
 ### Qué se cuenta
 
-Todo en kling-pve, con el daemon privado, máquinas de 256 MiB y cuatro imágenes: `alpine:3.20`, `python:3.12-alpine`, `node:22-alpine` y `postgres:16-alpine`. «Carga» es una tarea corta dentro del invitado: un `ls`, un python que importa cuatro módulos, un node que carga `http` y `crypto`, y una consulta de `psql`.
+Todo en el laboratorio, con el daemon privado, máquinas de 256 MiB y cuatro imágenes: `alpine:3.20`, `python:3.12-alpine`, `node:22-alpine` y `postgres:16-alpine`. «Carga» es una tarea corta dentro del invitado: un `ls`, un python que importa cuatro módulos, un node que carga `http` y `crypto`, y una consulta de `psql`.
 
 La cifra que manda es la **memoria propia**: páginas anónimas del invitado según `smaps`. Es lo que el host no puede recuperar sin swap. El PSS añade las páginas limpias del volcado, que el kernel suelta cuando le hacen falta y que ya están contadas como disponibles en `MemAvailable`. Van las dos.
 
@@ -488,13 +488,13 @@ Por lo que se espera ganar:
 
 ## Trampas encontradas
 
-- En kling-pve, `/usr/local/lib/kindling/kling-unpack` es un stub de 19 bytes (`exec cat`). Rompe `kling image import` también al daemon de systemd («layer unpacks to …, config says diff_id …»). No se tocó porque es compartido. El daemon privado corre con `KLING_UNPACK=0`.
+- En el laboratorio, `/usr/local/lib/kindling/kling-unpack` es un stub de 19 bytes (`exec cat`). Rompe `kling image import` también al daemon de systemd («layer unpacks to …, config says diff_id …»). No se tocó porque es compartido. El daemon privado corre con `KLING_UNPACK=0`.
 - `govulncheck` empezó a fallar en todo el repo (también en `main`) por GO-2026-7052 en `net/http` de go1.27.4. Se arregla con go1.27.5 (#353).
 - En `main` también falla de vez en cuando `TestVonBenchConGatewayFalso` (`scripts/`), sin relación con esto.
 - `bench.py` choca con un dorado `b-tpl` que siga vivo con copias: `template rm -f` no lo quita. En el lab se renombró a `b-tplx`.
 - Los tests de `internal/machine` en Linux crean almacenes btrfs de 16 GiB «reservados» en `TMPDIR`. Con un disco al 80 % hay que lanzarlos de pocos en pocos y mirar `df`.
 - `TestVonBenchConGatewayFalso` volvió a fallar en el CI de #355. Pasó al relanzarlo.
-- Los tests de `internal/machine` en Linux `TestVMMNoEscribeUnVolumenRO`, `TestRunFromConPersisteAntesDelVMM` y `TestVMMVivoDeNoEscaneaProcConElSocketRancio` fallan en el CT de kling-pve también en `main`: dependen del entorno.
+- Los tests de `internal/machine` en Linux `TestVMMNoEscribeUnVolumenRO`, `TestRunFromConPersisteAntesDelVMM` y `TestVMMVivoDeNoEscaneaProcConElSocketRancio` fallan en el CT del laboratorio también en `main`: dependen del entorno.
 - En ext4, renombrar un fichero recién escrito encima de otro lo vuelca en el siguiente commit del diario (`auto_da_alloc`). Un fsync de directorio poco después lo paga entero.
 - virtio-pmem pide que el fichero mida un múltiplo de 2 MiB. Un `firecracker --no-api` a pelo necesita `"drives": []` en su configuración aunque no tenga discos.
 - El parámetro de arranque `page_reporting.page_reporting_order` no hace nada: el driver del globo lo pisa al registrarse. Hay que escribirlo en `/sys/module` después.
