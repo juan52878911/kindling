@@ -1974,7 +1974,7 @@ func (m *Manager) Run(ctx context.Context, req api.RunRequest) (*api.Machine, er
 	mc, err := m.run(ctx, req)
 	tel.fin(OpRun, err)
 	if err == nil {
-		m.reponerVMMEspera() // para la próxima
+		m.reponerVMMEsperaLuego() // para la próxima
 	}
 	if err != nil || !req.WaitReady {
 		return mc, err

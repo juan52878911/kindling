@@ -40,6 +40,11 @@ import (
 // vmmEsperaOcio es cuánto vive un VMM en espera que nadie toma.
 var vmmEsperaOcio = 2 * time.Minute
 
+// demoraVMMEspera es cuánto se espera, tras la última alta, para lanzar el de
+// la siguiente. Lanzarlo a la vez que el primer exec de la recién creada le
+// costaba a ese exec de 3 a 6 ms.
+const demoraVMMEspera = 100 * time.Millisecond
+
 // dirNetns es donde `ip netns` deja los namespaces con nombre. Sustituible en
 // tests.
 var dirNetns = "/var/run/netns"
@@ -64,10 +69,24 @@ type vmmsEspera struct {
 	por        map[string]*vmmEspera
 	preparando bool
 	cerrado    bool
+	luego      *time.Timer
+}
+
+// reponerVMMEsperaLuego es reponerVMMEspera cuando lleve demoraVMMEspera sin
+// haber altas. Lo llaman las altas al acabar.
+func (m *Manager) reponerVMMEsperaLuego() {
+	e := &m.vmmEspera
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.luego == nil {
+		e.luego = time.AfterFunc(demoraVMMEspera, m.reponerVMMEspera)
+	} else {
+		e.luego.Reset(demoraVMMEspera)
+	}
 }
 
 // reponerVMMEspera lanza, en segundo plano, el VMM de la próxima alta si no
-// hay ya uno. Lo llaman las altas al acabar.
+// hay ya uno.
 func (m *Manager) reponerVMMEspera() {
 	f := m.fondoActivo()
 	if f == nil || !m.jailerJailed || m.JailerBlocked != "" || os.Getenv(envVMMEspera) == "0" {
