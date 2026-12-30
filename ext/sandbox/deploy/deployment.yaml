@@ -41,7 +41,7 @@ spec:
           # kindling-operator-deploy.tar.gz de cada release la lleva cambiada
           # por la suya (release.yml), así que desplegar desde el tar no pide
           # tocarla.
-          image: ghcr.io/juan52878911/kindling-operator:v1.0.0-rc.2
+          image: ghcr.io/juan52878911/kindling-operator:v1.0.0-rc.3
           # Sin flags: dentro del clúster, KUBERNETES_SERVICE_HOST/PORT y la
           # cuenta de servicio ya dan todo lo que hace falta para hablar con
           # el API de Kubernetes. La URL y el token del frontal SÍ van por

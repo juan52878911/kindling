@@ -3,7 +3,7 @@ gateway:
   enabled: true
   image:
     repository: registry.example.internal/kindling-gateway
-    tag: v1.0.0-rc.2
+    tag: v1.0.0-rc.3
   hosts:
     lab: ssh://kling@192.0.2.10
   tenants:
