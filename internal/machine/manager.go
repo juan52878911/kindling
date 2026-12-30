@@ -3481,8 +3481,12 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	}
 	traza.paso("vmm")
 	traspasado = true
+	// El cerrojo no se suelta antes de que la máquina conste congelada (abajo).
+	apuntada := make(chan struct{})
+	defer close(apuntada)
 	go func() {
 		defer soltar()
+		defer func() { <-apuntada }()
 		defer func() {
 			if p := recover(); p != nil {
 				log.Printf("freeze %s: panic cleaning up after it: %v\n%s", mc.Name, p, debug.Stack())

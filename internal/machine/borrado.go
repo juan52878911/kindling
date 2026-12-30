@@ -47,7 +47,28 @@ func esTumba(mc *api.Machine) bool { return mc != nil && mc.Name == nombreTumba(
 func (m *Manager) borrarEnSegundoPlano(mc *api.Machine, soltar func()) {
 	id := mc.ID
 	quitarTransicion := m.marcarTransicion(id, api.TransitionRemoving)
-	murio := m.kill(id)
+	// Sin discos que otra máquina pueda pedir ya, basta con que el VMM haya
+	// devuelto su RAM; lo que KVM tarda en deshacer la VM (~12 ms) lo espera la
+	// limpieza. Hasta entonces la tumba guarda su PID, como la de uno que
+	// sobrevive al SIGKILL: si el daemon muere, el siguiente lo remata.
+	murio := false
+	muerto := make(chan struct{})
+	esperarFin := enParalelo(func() {
+		defer close(muerto)
+		murio = m.kill(id)
+	})
+	if len(mc.Volumes) == 0 && mc.PID > 0 {
+		m.esperarSinMemoria(id, mc.PID, muerto)
+	} else {
+		<-muerto
+	}
+	enMarcha := false
+	select {
+	case <-muerto:
+		esperarFin()
+	default:
+		enMarcha = true
+	}
 
 	m.mu.Lock()
 	name, dueño := mc.Name, mc.Labels[api.LabelOwner]
@@ -57,7 +78,9 @@ func (m *Manager) borrarEnSegundoPlano(mc *api.Machine, soltar func()) {
 		live.State = api.StateStopped
 		// Un VMM que sobrevivió al SIGKILL deja su PID en la tumba: la
 		// limpieza no suelta nada mientras siga vivo (M4).
-		if murio {
+		if enMarcha {
+			// kill lo pone a 0 cuando lo ve morir.
+		} else if murio {
 			live.PID = 0
 		} else if v, ok := m.vmmDeCongelado.Load(id); ok && live.PID == 0 {
 			// El que sobrevivió es el VMM que dejó vivo un Freeze (M1): la
@@ -92,6 +115,7 @@ func (m *Manager) borrarEnSegundoPlano(mc *api.Machine, soltar func()) {
 
 	go func() {
 		defer soltar()
+		esperarFin()
 		// Con el VMM aún vivo la transición se queda: `kling ps` la sigue
 		// enseñando como removing y el vigilante lo reintenta
 		// (reintentarTumbas).
