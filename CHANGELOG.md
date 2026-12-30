@@ -8,6 +8,7 @@ Binaries for every release are on the [Releases](https://github.com/juan52878911
 
 ### Added
 
+- Experimental, off by default: `KLING_FREEZE_LOG=1` on the daemon makes a small freeze durable with a single file write (37 to 22 ms for alpine), at the cost of a slower thaw when it comes right after.
 - Round 9 (load and models):
   - Commit of a golden in one pass over the memory, with a per-phase breakdown (`timings`) in the response; the model layer is read in one burst ahead of the guest.
   - `POST /snapshots/{name}/warm` prewarms a golden's memory into the page cache and, with `pin`, pins it in RAM (Linux); AI gateway blocks take `pin`.
@@ -74,7 +75,8 @@ Binaries for every release are on the [Releases](https://github.com/juan52878911
 
 ### Changed
 
-- Freezing a small copy again takes less than half the time (102 to 41 ms for alpine, 121 to 56 ms for node, x86 lab): small diffs are dumped to RAM inside the VMM's jail, and the daemon syncs data and seal in parallel.
+- Freezing a small copy again takes less than half the time (105 to 40 ms for alpine, 126 to 64 ms for node, x86 lab): small diffs are dumped to RAM inside the VMM's jail, and the daemon syncs data and seal in parallel.
+- Memory the guest gave back is no longer stored in a frozen copy when its golden is empty there: a node copy frozen after half a minute idle takes 4.7 MiB on disk instead of 18.8, and freezes in 74 ms instead of 132.
 - `freeze` and `rm` answer once the VMM's memory is back on the host, and the rest of its teardown finishes in the background (`rm` 26 to 5 ms); a machine with volumes still waits for its VMM to die.
 - The store's overlay directory is mounted inside the VMM's own mount namespace (Linux 5.12+), so it no longer shows up in the host's mount table.
 - `/run/kindling` is a tmpfs inside the guest; `save` hashes while it syncs.

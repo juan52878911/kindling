@@ -488,43 +488,48 @@ Por lo que se espera ganar:
 
 ## Sexta tanda: freeze, rm y jaula (2026-12-30)
 
-La base es `bae9432d`, el `main` que dejó la quinta. El objetivo era bajar todo otro 50 %. Se cumple en el segundo freeze de una copia (−53 a −65 %) y en `rm` (−76 a −82 %). En `run`, exec, thaw, RAM y disco, no: están más abajo, con lo que se midió para saber por qué.
+La base es `bae9432d`, el `main` que dejó la quinta. El objetivo era bajar todo otro 50 %. Se cumple en el segundo freeze de una copia (−49 a −62 %), en `rm` (−74 a −80 %) y en el disco de una node o una python congeladas tras un rato quietas (−75 y −64 %). En `run`, exec, thaw, primer proceso y RAM, no: más abajo está lo que se midió para saber por qué.
 
 ### De `bae9432d` a ahora
 
-Máquinas de 256 MiB en el laboratorio (x86, Btrfs), las dos versiones alternadas en cada vuelta, 7 vueltas por celda (5 en `-fresh` y en frío): p50, y p95 entre paréntesis.
+Máquinas de 256 MiB en el laboratorio (x86, Btrfs), las dos versiones alternadas en cada vuelta, 9 vueltas por celda: p50, y p95 entre paréntesis. En las filas «por pares», 24 o 25 parejas: p50, y mediana de las diferencias con su intervalo del 95 %. Las de `run -from` y las de 33 s de alpine son de antes del último arreglo (calentar también las páginas devueltas), que solo toca lo que se hace en segundo plano tras el freeze.
 
 | ms, p50 (p95) | alpine | node | python |
 |---|---|---|---|
-| freeze, 2.º, `run -image` | 102 → 40,8 (111 → 43,8) | 121 → 55,5 (125 → 60,9) | 110 → 51,5 (144 → 52,7) |
-| freeze, 2.º, `run -from` | 108 → 38,1 (130 → 39,3) | 125 → 55,3 (133 → 72,0) | 119 → 49,6 (122 → 53,5) |
-| freeze, 1.º, `run -image` | 103 → 56,7 (106 → 312) | 140 → 245 (421 → 334) \* | 338 → 285 (528 → 321) |
-| freeze, 1.º, `run -from` | 99,5 → 56,2 (118 → 57,3) | 119 → 75,7 (126 → 91,5) | 108 → 67,1 (120 → 82,8) |
-| freeze y thaw seguidos, `run -image` | 120 → 75,1 (128 → 77,5) | 140 → 96,8 (146 → 102) | 132 → 85,4 (163 → 101) |
-| freeze y thaw seguidos, `run -from` | 129 → 72,5 (149 → 75,9) | 143 → 96,2 (150 → 107) | 136 → 85,5 (140 → 89,2) |
-| thaw, `run -image` | 21,6 → 19,0 (22,7 → 20,5) | 20,3 → 17,5 (24,6 → 18,6) | 21,4 → 17,7 (25,5 → 18,6) |
-| rm, `run -image` | 25,5 → 4,9 (29,7 → 5,8) | 27,0 → 5,5 (34,4 → 7,4) | 29,4 → 5,2 (31,4 → 6,7) |
-| save | 151 → 133 (179 → 159) | 320 → 290 (335 → 327) | 166 → 143 (205 → 148) |
-| `run -image` | 15,9 → 14,5 (16,8 → 15,0) | 17,0 → 17,5 (20,4 → 19,8) | 15,8 → 15,6 (17,4 → 21,4) |
-| `run -from` | 13,9 → 13,4 (16,9 → 16,5) | 14,8 → 14,0 (16,0 → 15,0) | 13,7 → 13,7 (14,6 → 16,2) |
-| CPU por ciclo, `run -image` | 599 → 550 | 1270 → 1248 | 754 → 712 |
-| RAM propia, MiB, `run -image` | 3,6 → 3,4 | 19,3 → 19,1 | 10,7 → 10,7 |
+| freeze, 2.º, `run -image` | 105 → 40,3 (116 → 47,8) | 126 → 63,5 (146 → 76,6) | 114 → 50,3 (495 → 56,7) |
+| freeze, 2.º, `run -from` | 104 → 39,0 (114 → 54,4) | 121 → 62,3 (134 → 69,6) | 115 → 50,1 (135 → 53,5) |
+| freeze, 1.º, `run -image` | 325 → 67,9 (433 → 235) | por pares: 205 → 113, −47 [−90, −26] | por pares: 158 → 86,5, −49 [−103, −37] |
+| freeze, 1.º, `run -from` | 101 → 56,9 (121 → 61,6) | 131 → 80,0 (144 → 298) | 112 → 73,3 (316 → 254) |
+| freeze tras 33 s quieta | 101 → 40,4 | 132 → 74,2 | 115 → 66,7 |
+| freeze y thaw seguidos, `run -image` | 123 → 77,1 (137 → 116) | 147 → 109 (164 → 120) | 132 → 91,1 (519 → 103) |
+| freeze y thaw seguidos, `run -from` | 124 → 72,2 (131 → 84,8) | 140 → 104 (152 → 108) | 136 → 87,6 (152 → 90,9) |
+| thaw | 22,9 → 19,1 (25,1 → 20,2) | 21,1 → 18,2 (25,6 → 22,3) | 21,4 → 17,7 (44,3 → 19,2) |
+| primer proceso tras el thaw | 9,6 → 6,9 (10,5 → 9,2) | 50,6 → 48,3 (53,8 → 59,9) | 27,9 → 28,9 (28,8 → 39,8) |
+| rm | 24,2 → 5,1 (29,9 → 6,6) | 26,3 → 5,8 (30,4 → 6,7) | 26,3 → 5,1 (30,9 → 7,3) |
+| save | 153 → 136 (162 → 169) | 319 → 302 (367 → 335) | 168 → 153 (188 → 160) |
+| `run -image` | 16,1 → 15,4 (18,5 → 17,7) | 16,1 → 16,2 (18,2 → 22,8) | 16,0 → 15,4 (17,3 → 17,3) |
+| `run -from` | 13,9 → 13,3 (16,6 → 17,3) | 14,1 → 14,2 (20,6 → 15,7) | 13,9 → 15,3 (14,7 → 19,9) |
+| primer proceso | 4,9 → 4,9 | 77,6 → 76,6 | 58,2 → 54,5 |
+| exec | 4,4 → 4,2 | 5,4 → 4,6 | 4,1 → 4,0 |
+| CPU por ciclo | 589 → 564 | 1255 → 1275 | 765 → 757 |
+| **MiB** | | | |
+| RAM propia en marcha | 3,5 → 3,4 | 19,0 → 19,1 | 10,9 → 11,0 |
+| disco, congelada tras 33 s quieta | 3,4 → 2,8 | 18,8 → 4,7 | 10,9 → 3,9 |
 
-\* El primer freeze coincide con la preparación de `mem.full` de la máquina anterior y es lo que más baila. Con esperas entre pasos y 12 vueltas alternadas, node da 167 → 101 ms.
-
-| `-fresh`, ms, p50 (p95) | alpine | node |
+| `-fresh`, ms, p50 | alpine | node |
 |---|---|---|
-| freeze, 1.º | 134 → 101 (máximos de 16: 155 → 237) | 351 → 247 (562 → 333) |
-| freeze, 2.º | 139 → 118 (149 → 127) | 304 → 258 (452 → 304) |
-| rm | 29,1 → 6,0 (33,5 → 6,5) | 29,4 → 5,9 (37,6 → 6,8) |
-| thaw | 17,6 → 17,3 (19,0 → 19,5) | 17,2 → 16,2 (57,8 → 17,5) |
-| primer proceso tras el thaw | **7,8 → 9,2** | 95,6 → 87,7 (121 → 102) |
+| freeze, 1.º, por pares (40 y 24) | 141 → 98,6, −33 [−45, −28] | 288 → 255, −48 [−99, +11] |
+| freeze, 2.º, por pares | 142 → 117, −22 [−26, −19] | 301 → 282, −21 [−42, −9] |
+| thaw, por pares | 17,3 → 16,8 | 17,2 → 16,7 |
+| primer proceso tras el thaw, por pares | 8,9 → 9,2, +0,1 [0,0, +0,4] | 79,2 → 78,3, 0,0 [−2,8, +2,7] |
+| rm | 25,5 → 6,4 | 28,2 → 6,5 |
+| disco congelada, MiB | 28,1 → 28,1 | 29,7 → 29,6 |
 
-Con la caché fría cambia lo mismo: el segundo freeze baja de 106 a 36,4 ms (alpine) y de 125 a 52,6 (node), y `run`, thaw y primer proceso se quedan a ±10 %.
+El primer freeze es la medida que más baila: tiene dos modos, a unos 100 y a unos 300 ms, en las dos versiones. Un banco corto puede dar 140 → 245 o 167 → 101 según cuántas veces caiga en cada uno. Por eso va por pares.
 
-En un ciclo corto de alpine (run, exec, freeze, thaw, rm) la CPU de todo el host baja de 363 a 298 ms. De eso, systemd pasa de 47 a 7,5 ms.
+La pérdida de 1,4 ms del primer proceso de alpine `-fresh`, apuntada en la primera versión de esta sección, era ruido de 5 muestras. Con 40 parejas son 0,1 ms.
 
-**Lo que empeora:** el primer proceso de una alpine con `-fresh` tras el thaw, 1,4 ms. El agente ya no escribe la generación en el disco al despertar, y unas 95 páginas que antes se traían con esa escritura las pide ahora el primer proceso. A cambio, ese mismo ciclo congela 33 ms antes.
+**Lo que empeora:** nada que se sostenga al repetir. El `run -from` de python da +1,4 ms en este banco y 0 en el anterior. El primer proceso cambia mucho de un snapshot a otro (alpine tras el thaw, de 7,2 a 11,7 ms según el dorado), así que se comparó con 4 dorados y 6 snapshots de imagen por lado: queda igual.
 
 ### Lo que entró
 
@@ -534,29 +539,52 @@ En un ciclo corto de alpine (run, exec, freeze, thaw, rm) la CPU de todo el host
 - **El directorio del almacén se monta dentro de la jaula**, en el espacio de montajes del VMM (`open_tree` y `move_mount`, Linux 5.12). Antes pasaba por la tabla del host, y systemd la releía entera. En un kernel más viejo se sigue montando en el host.
 - **`/run/kindling` es un tmpfs en el invitado.** El agente ensuciaba el disco en cada thaw y el freeze siguiente lo pagaba.
 - **save** calcula los digests mientras el disco escribe, y pide al invitado que escriba lo pendiente antes de la pausa, para que las copias no lo repitan.
+- **No se guardan las páginas que el invitado devolvió** si el dorado también está vacío ahí. El globo devuelve al host lo que el invitado libera, y Firecracker lo volcaba como ceros escritos. Si el dorado tiene algo en ese sitio, el cero se guarda. La memoria del siguiente thaw las lleva igualmente en caché: sin eso, el primer proceso perdía 3-4 ms.
+- **El thaw no busca montajes de una jaula que no existe.** Medio milisegundo.
+
+### Apagado: el freeze en una sola escritura
+
+Se enciende con `KLING_FREEZE_LOG=1` en el entorno del daemon. El estado, el diferencial y el sello van juntos a `volcado.reg`, y el freeze contesta cuando ese fichero está en disco. Después, con el cerrojo de la máquina puesto, el registro se pasa a los ficheros de siempre y se borra.
+
+| ms, p50, apagado → encendido | alpine | node |
+|---|---|---|
+| freeze repetido | 37,2 → 22,4 | 60,8 → 37,8 |
+| freeze y thaw seguidos | 76,7 → 91,7 | 107 → 135 |
+
+- Gana 15-23 ms en el freeze y pierde 15-28 si el thaw llega enseguida, porque espera a que el registro esté en su sitio. El diferencial se escribe dos veces.
+- El registro termina en una suma, que se escribe cuando el resto y el overlay ya están en disco. Sin ella no vale. Lleva versión de esquema y la huella del overlay: si el disco siguió, no se aplica.
+- Un disco lleno al pasarlo a su sitio ya no hace fallar el freeze: falla el siguiente thaw, que se puede repetir cuando haya hueco.
+- Un kling anterior no conoce `volcado.reg`. Si se vuelve a él justo tras un corte, da la máquina por parada: conserva el disco y pierde la memoria.
+- 40 muertes del daemon en freezes diferenciales, 7 de ellas después de contestar: ninguna perdió datos. `90-e2e.sh` da 90 de 90 con él encendido.
 
 ### Garantías
 
 - **Ningún dato depende de menos fsync.** El que se ahorra es el del tmpfs, que no es un disco. Los definitivos se sincronizan todos antes de que el sello tenga nombre, y si uno falla no hay sello y la máquina se reanuda.
-- **Matar el daemon no pierde nada.** 50 muertes con SIGKILL en puntos al azar del freeze (30 con almacén, 10 sin él, 10 sin él y sin jaula): la máquina volvió siempre con su memoria y su disco iguales por sha256. En 25 muertes a mitad de `rm`, bastó con repetirlo si la máquina seguía en la lista, y no quedaron procesos ni ficheros.
+- **Una página devuelta se omite solo si vale cero en los dos lados**: se compara byte a byte en el volcado y el dorado tiene que tener ahí un hueco. Si perforar falla, falla el freeze. Se probó con cinco ciclos que escriben, liberan y vuelven a pedir memoria, con sha256 de todo.
+- **Matar el daemon no pierde nada.** 50 muertes con SIGKILL en puntos al azar del freeze (30 con almacén, 10 sin él, 10 sin él y sin jaula): la máquina volvió siempre con su memoria y su disco iguales por sha256. Otras 56, con una máquina nueva cada vez para que todos los freezes fueran diferenciales, dieron lo mismo; 8 llegaron después de que el freeze contestara. En 25 muertes a mitad de `rm`, bastó con repetirlo si la máquina seguía en la lista, y no quedaron procesos ni ficheros.
 - **La jaula enseña lo mismo que antes** y no hay nada nuevo en la tabla del host. El daemon lee el volcado por el descriptor del montaje, con las mismas comprobaciones de dueño y tipo que a cualquier fichero que sale de una jaula.
-- **Determinismo:** `91-e2e-determinismo.sh` da 14 de 14, con las imágenes servidas desde ficheros locales. `90-e2e.sh` da 90 de 90 sin internet. `e2e-diff-freeze.sh` no se corrió: necesita descargar Postgres.
+- **Determinismo:** `91-e2e-determinismo.sh` da 14 de 14, con las imágenes servidas desde ficheros locales. En la última pasada se dejó fuera el apartado de las claves SSH, que instala `openssh` de internet: los otros 11 pasan. `90-e2e.sh` da 90 de 90 sin internet. `e2e-diff-freeze.sh` no se corrió: necesita descargar Postgres.
 
 ### Lo que no funcionó o no se hizo
 
-- **Exec por debajo de 4 ms.** 3 de los 4,1 ms son el proceso `kling`; un cliente HTTP mínimo en Go ya cuesta 1,7. Hace falta otro cliente, no otro daemon.
-- **El primer proceso de node (~50-75 ms).** Unos 47 ms son ~10.000 fallos de página sobre 39 MiB ya en caché. Haría falta `KVM_PRE_FAULT_MEMORY` dentro del VMM, y Firecracker no la usa.
-- **El resto del thaw.** De ~14 ms en el daemon, 4,2 son lanzar la jaula, 1,2 esperar su socket, 1,9 cargar y 5 el resync, casi todo fallos de página del invitado.
-- **La copia del binario de Firecracker en cada jaula** (3,6 MiB). Compartirlo ahorraría ~1 ms y daría a todas las jaulas el mismo fichero. Se queda como está.
+- **Páginas de 2 MiB en el dorado.** El primer proceso de node tarda lo mismo (76-78 ms) con ellas y sin ellas, con y sin seguimiento de páginas sucias.
+- **Exec por debajo de 4 ms.** De 4,06 ms, 2,0 se van en llegar al `main` de `kling`, 0,35 en preparar, 1,35 en la petición y 0,3 en salir. Un binario mínimo de Go con cliente HTTP ya cuesta 1,8. De lo que inicializa `kling`, unos 0,7 ms solo se quitan separando el cliente y el daemon en dos binarios.
+- **El primer proceso de node (~50-75 ms).** Son ~4.300 fallos en el host y ~10.000 de lectura en las tablas de la VM, sobre páginas que ya están en caché. Haría falta `KVM_PRE_FAULT_MEMORY` dentro del VMM, y Firecracker no la usa. `process_madvise` no admite `POPULATE` desde fuera.
+- **Calentar el exec del invitado durante el resync**, lanzando `/bin/true` de la imagen. Le quita 1,2 ms al primer proceso de alpine y nada claro al de python. No entra: el agente ejecutaría un binario de la imagen sin que nadie lo pida.
+- **El resto del thaw.** De ~14 ms en el daemon, 3,0 son el jailer, 1,3 esperar su socket, 2,1 cargar y 4,4 el resync, casi todo fallos de página del invitado (el agente solo gasta 0,3). Mover el ajuste del globo a otro momento no gana nada: ese tiempo reaparece en el resync.
+- **La copia del binario de Firecracker en cada jaula** (3,6 MiB). Cuesta ~0,4 ms y un tmpfs no la mejora. Compartirlo daría a todas las jaulas el mismo fichero.
+- **El `run`.** El daemon tarda 9,7 ms: 4,7 de resync, 2,5 de carga, 1,0 del VMM y 0,8 de comprobaciones. El CLI pone otros 4,5.
 - **La transacción de netlink.** Son ~6 ms de CPU por ciclo, ya en segundo plano. No compensa reescribir el cortafuegos por eso.
 - **Fundir los huecos pequeños del diferencial.** De 265 trozos a 67, pero con el doble de datos en disco.
+- **Quitar del diferencial lo que quedó igual que en el dorado.** Son ~0,5 MiB en node, y hay que leer el dorado en todos esos sitios.
 
 ### Lo siguiente
 
-1. **Un VMM de repuesto para el thaw.** Quitaría ~5,5 ms de 14, a cambio de ~3 MiB y ~25 ms de CPU por cada freeze al que no siga un thaw pronto. Es una decisión de reparto, no de código.
-2. **Los freezes grandes y los de `-fresh`** (100-250 ms). Vuelcan decenas de MiB y manda el disco.
-3. **Un registro de una sola escritura para el freeze pequeño**, que dejaría un fsync en vez de tres o cuatro (~12 ms en la prueba a mano). Cambia el formato del volcado.
-4. **Medir en el Mac.** Aquí solo se compiló y se pasaron los tests.
+1. **Un VMM de repuesto para el thaw.** Quitaría ~5,5 ms de 14, a cambio de ~3 MiB y ~25 ms de CPU por cada freeze al que no siga un thaw pronto. Es una decisión de reparto.
+2. **Encender o no el freeze en una escritura.** Compensa si casi nunca se despierta una máquina justo después de congelarla.
+3. **Separar cliente y daemon en dos binarios**, por los 0,7 ms de cada orden.
+4. **Los freezes grandes y los de `-fresh`** (100-300 ms). Vuelcan decenas de MiB y manda el disco.
+5. **Medir en el Mac.** Aquí solo se compiló y se pasaron los tests.
 
 ## Trampas encontradas
 
@@ -572,4 +600,5 @@ En un ciclo corto de alpine (run, exec, freeze, thaw, rm) la CPU de todo el host
 - El parámetro de arranque `page_reporting.page_reporting_order` no hace nada: el driver del globo lo pisa al registrarse. Hay que escribirlo en `/sys/module` después.
 - Las páginas limpias del volcado dejan de serlo con muy poco. Una compactación, un `drop_caches` a destiempo o pausar a medio desinflar suben la memoria propia de todas las copias.
 - Al comparar dos daemons, hay que importar las imágenes con cada versión: llevan su agente dentro. Con el mismo binario en los dos, una imagen vieja seguía dando otras cifras.
+- Matar el daemon a mitad de un freeze le quita a la máquina su base diferencial, y los siguientes son enteros. Un banco de cortes que reutiliza la máquina solo prueba el diferencial en la primera vuelta: hace falta una nueva cada vez.
 - Sin jaula, el VMM vive en el cgroup de la unidad de systemd del daemon. Si se mata el daemon, el nombre de la unidad no queda libre hasta que muera el VMM.
