@@ -3613,6 +3613,9 @@ func (m *Manager) prepararSiguienteThaw(ctx context.Context, mc *api.Machine, di
 			dropCache(full)
 		} else {
 			precargarComo(context.Background(), full, memPath)
+			if tamTramos(nuevos) <= cacheTibiaMaxBytes {
+				precargarTramos(context.Background(), full, nuevos)
+			}
 			if !alDia {
 				precargarEnFondo(context.Background(), full, precargar)
 			}
