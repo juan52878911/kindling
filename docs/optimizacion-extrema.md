@@ -486,6 +486,78 @@ Por lo que se espera ganar:
 6. **Un sello provisional** atado al arranque del host, para que el VMM pueda morir mientras se sincroniza el volcado: unos 5 ms por freeze.
 7. **Medir en el Mac**: reposo con hv y vz, bloques pequeños de informe con hv y su cuota, y los volcados de esta tanda, que allí solo se han compilado y probado con tests.
 
+## Sexta tanda: freeze, rm y jaula (2026-12-30)
+
+La base es `bae9432d`, el `main` que dejó la quinta. El objetivo era bajar todo otro 50 %. Se cumple en el segundo freeze de una copia (−53 a −65 %) y en `rm` (−76 a −82 %). En `run`, exec, thaw, RAM y disco, no: están más abajo, con lo que se midió para saber por qué.
+
+### De `bae9432d` a ahora
+
+Máquinas de 256 MiB en el laboratorio (x86, Btrfs), las dos versiones alternadas en cada vuelta, 7 vueltas por celda (5 en `-fresh` y en frío): p50, y p95 entre paréntesis.
+
+| ms, p50 (p95) | alpine | node | python |
+|---|---|---|---|
+| freeze, 2.º, `run -image` | 102 → 40,8 (111 → 43,8) | 121 → 55,5 (125 → 60,9) | 110 → 51,5 (144 → 52,7) |
+| freeze, 2.º, `run -from` | 108 → 38,1 (130 → 39,3) | 125 → 55,3 (133 → 72,0) | 119 → 49,6 (122 → 53,5) |
+| freeze, 1.º, `run -image` | 103 → 56,7 (106 → 312) | 140 → 245 (421 → 334) \* | 338 → 285 (528 → 321) |
+| freeze, 1.º, `run -from` | 99,5 → 56,2 (118 → 57,3) | 119 → 75,7 (126 → 91,5) | 108 → 67,1 (120 → 82,8) |
+| freeze y thaw seguidos, `run -image` | 120 → 75,1 (128 → 77,5) | 140 → 96,8 (146 → 102) | 132 → 85,4 (163 → 101) |
+| freeze y thaw seguidos, `run -from` | 129 → 72,5 (149 → 75,9) | 143 → 96,2 (150 → 107) | 136 → 85,5 (140 → 89,2) |
+| thaw, `run -image` | 21,6 → 19,0 (22,7 → 20,5) | 20,3 → 17,5 (24,6 → 18,6) | 21,4 → 17,7 (25,5 → 18,6) |
+| rm, `run -image` | 25,5 → 4,9 (29,7 → 5,8) | 27,0 → 5,5 (34,4 → 7,4) | 29,4 → 5,2 (31,4 → 6,7) |
+| save | 151 → 133 (179 → 159) | 320 → 290 (335 → 327) | 166 → 143 (205 → 148) |
+| `run -image` | 15,9 → 14,5 (16,8 → 15,0) | 17,0 → 17,5 (20,4 → 19,8) | 15,8 → 15,6 (17,4 → 21,4) |
+| `run -from` | 13,9 → 13,4 (16,9 → 16,5) | 14,8 → 14,0 (16,0 → 15,0) | 13,7 → 13,7 (14,6 → 16,2) |
+| CPU por ciclo, `run -image` | 599 → 550 | 1270 → 1248 | 754 → 712 |
+| RAM propia, MiB, `run -image` | 3,6 → 3,4 | 19,3 → 19,1 | 10,7 → 10,7 |
+
+\* El primer freeze coincide con la preparación de `mem.full` de la máquina anterior y es lo que más baila. Con esperas entre pasos y 12 vueltas alternadas, node da 167 → 101 ms.
+
+| `-fresh`, ms, p50 (p95) | alpine | node |
+|---|---|---|
+| freeze, 1.º | 134 → 101 (máximos de 16: 155 → 237) | 351 → 247 (562 → 333) |
+| freeze, 2.º | 139 → 118 (149 → 127) | 304 → 258 (452 → 304) |
+| rm | 29,1 → 6,0 (33,5 → 6,5) | 29,4 → 5,9 (37,6 → 6,8) |
+| thaw | 17,6 → 17,3 (19,0 → 19,5) | 17,2 → 16,2 (57,8 → 17,5) |
+| primer proceso tras el thaw | **7,8 → 9,2** | 95,6 → 87,7 (121 → 102) |
+
+Con la caché fría cambia lo mismo: el segundo freeze baja de 106 a 36,4 ms (alpine) y de 125 a 52,6 (node), y `run`, thaw y primer proceso se quedan a ±10 %.
+
+En un ciclo corto de alpine (run, exec, freeze, thaw, rm) la CPU de todo el host baja de 363 a 298 ms. De eso, systemd pasa de 47 a 7,5 ms.
+
+**Lo que empeora:** el primer proceso de una alpine con `-fresh` tras el thaw, 1,4 ms. El agente ya no escribe la generación en el disco al despertar, y unas 95 páginas que antes se traían con esa escritura las pide ahora el primer proceso. A cambio, ese mismo ciclo congela 33 ms antes.
+
+### Lo que entró
+
+- **El VMM vuelca en RAM y el daemon escribe en disco.** Firecracker hace fsync de cada fichero que vuelca, con el invitado en pausa, y el daemon tenía que repetirlo sobre los definitivos. Un diferencial de hasta 48 MiB va ahora a un tmpfs que solo existe en el espacio de montajes del VMM. Si no cabe con holgura en RAM y en su cgroup, va a disco como antes.
+- **Los fsync del freeze van a la vez**, y el sello se prepara mientras tanto con un nombre temporal. Recibe el suyo cuando los datos están en disco.
+- **Freeze y `rm` contestan con la RAM ya devuelta.** El VMM suelta la memoria en ~1 ms; los ~12 ms siguientes son KVM deshaciendo una VM vacía. Eso termina en segundo plano, con el cerrojo de la máquina puesto. Un `rm` con volúmenes sigue esperando a que muera.
+- **El directorio del almacén se monta dentro de la jaula**, en el espacio de montajes del VMM (`open_tree` y `move_mount`, Linux 5.12). Antes pasaba por la tabla del host, y systemd la releía entera. En un kernel más viejo se sigue montando en el host.
+- **`/run/kindling` es un tmpfs en el invitado.** El agente ensuciaba el disco en cada thaw y el freeze siguiente lo pagaba.
+- **save** calcula los digests mientras el disco escribe, y pide al invitado que escriba lo pendiente antes de la pausa, para que las copias no lo repitan.
+
+### Garantías
+
+- **Ningún dato depende de menos fsync.** El que se ahorra es el del tmpfs, que no es un disco. Los definitivos se sincronizan todos antes de que el sello tenga nombre, y si uno falla no hay sello y la máquina se reanuda.
+- **Matar el daemon no pierde nada.** 50 muertes con SIGKILL en puntos al azar del freeze (30 con almacén, 10 sin él, 10 sin él y sin jaula): la máquina volvió siempre con su memoria y su disco iguales por sha256. En 25 muertes a mitad de `rm`, bastó con repetirlo si la máquina seguía en la lista, y no quedaron procesos ni ficheros.
+- **La jaula enseña lo mismo que antes** y no hay nada nuevo en la tabla del host. El daemon lee el volcado por el descriptor del montaje, con las mismas comprobaciones de dueño y tipo que a cualquier fichero que sale de una jaula.
+- **Determinismo:** `91-e2e-determinismo.sh` da 14 de 14, con las imágenes servidas desde ficheros locales. `90-e2e.sh` da 90 de 90 sin internet. `e2e-diff-freeze.sh` no se corrió: necesita descargar Postgres.
+
+### Lo que no funcionó o no se hizo
+
+- **Exec por debajo de 4 ms.** 3 de los 4,1 ms son el proceso `kling`; un cliente HTTP mínimo en Go ya cuesta 1,7. Hace falta otro cliente, no otro daemon.
+- **El primer proceso de node (~50-75 ms).** Unos 47 ms son ~10.000 fallos de página sobre 39 MiB ya en caché. Haría falta `KVM_PRE_FAULT_MEMORY` dentro del VMM, y Firecracker no la usa.
+- **El resto del thaw.** De ~14 ms en el daemon, 4,2 son lanzar la jaula, 1,2 esperar su socket, 1,9 cargar y 5 el resync, casi todo fallos de página del invitado.
+- **La copia del binario de Firecracker en cada jaula** (3,6 MiB). Compartirlo ahorraría ~1 ms y daría a todas las jaulas el mismo fichero. Se queda como está.
+- **La transacción de netlink.** Son ~6 ms de CPU por ciclo, ya en segundo plano. No compensa reescribir el cortafuegos por eso.
+- **Fundir los huecos pequeños del diferencial.** De 265 trozos a 67, pero con el doble de datos en disco.
+
+### Lo siguiente
+
+1. **Un VMM de repuesto para el thaw.** Quitaría ~5,5 ms de 14, a cambio de ~3 MiB y ~25 ms de CPU por cada freeze al que no siga un thaw pronto. Es una decisión de reparto, no de código.
+2. **Los freezes grandes y los de `-fresh`** (100-250 ms). Vuelcan decenas de MiB y manda el disco.
+3. **Un registro de una sola escritura para el freeze pequeño**, que dejaría un fsync en vez de tres o cuatro (~12 ms en la prueba a mano). Cambia el formato del volcado.
+4. **Medir en el Mac.** Aquí solo se compiló y se pasaron los tests.
+
 ## Trampas encontradas
 
 - En el laboratorio, `/usr/local/lib/kindling/kling-unpack` es un stub de 19 bytes (`exec cat`). Rompe `kling image import` también al daemon de systemd («layer unpacks to …, config says diff_id …»). No se tocó porque es compartido. El daemon privado corre con `KLING_UNPACK=0`.
@@ -494,8 +566,10 @@ Por lo que se espera ganar:
 - `bench.py` choca con un dorado `b-tpl` que siga vivo con copias: `template rm -f` no lo quita. En el lab se renombró a `b-tplx`.
 - Los tests de `internal/machine` en Linux crean almacenes btrfs de 16 GiB «reservados» en `TMPDIR`. Con un disco al 80 % hay que lanzarlos de pocos en pocos y mirar `df`.
 - `TestVonBenchConGatewayFalso` volvió a fallar en el CI de #355. Pasó al relanzarlo.
-- Los tests de `internal/machine` en Linux `TestVMMNoEscribeUnVolumenRO`, `TestRunFromConPersisteAntesDelVMM` y `TestVMMVivoDeNoEscaneaProcConElSocketRancio` fallan en el CT del laboratorio también en `main`: dependen del entorno.
+- Los tests de `internal/machine` en Linux `TestVMMNoEscribeUnVolumenRO`, `TestRunFromConPersisteAntesDelVMM` y `TestVMMVivoDeNoEscaneaProcConElSocketRancio` fallan en el CT del laboratorio también en `main`: dependen del entorno. Pasan, como root y como usuario, en un espacio de red propio (`unshare -n`, con sysfs montado y `lo` levantada), con un `TMPDIR` corto y lanzados desde el árbol del repo.
 - En ext4, renombrar un fichero recién escrito encima de otro lo vuelca en el siguiente commit del diario (`auto_da_alloc`). Un fsync de directorio poco después lo paga entero.
 - virtio-pmem pide que el fichero mida un múltiplo de 2 MiB. Un `firecracker --no-api` a pelo necesita `"drives": []` en su configuración aunque no tenga discos.
 - El parámetro de arranque `page_reporting.page_reporting_order` no hace nada: el driver del globo lo pisa al registrarse. Hay que escribirlo en `/sys/module` después.
 - Las páginas limpias del volcado dejan de serlo con muy poco. Una compactación, un `drop_caches` a destiempo o pausar a medio desinflar suben la memoria propia de todas las copias.
+- Al comparar dos daemons, hay que importar las imágenes con cada versión: llevan su agente dentro. Con el mismo binario en los dos, una imagen vieja seguía dando otras cifras.
+- Sin jaula, el VMM vive en el cgroup de la unidad de systemd del daemon. Si se mata el daemon, el nombre de la unidad no queda libre hasta que muera el VMM.

@@ -74,6 +74,10 @@ Binaries for every release are on the [Releases](https://github.com/juan52878911
 
 ### Changed
 
+- Freezing a small copy again takes less than half the time (102 to 41 ms for alpine, 121 to 56 ms for node, x86 lab): small diffs are dumped to RAM inside the VMM's jail, and the daemon syncs data and seal in parallel.
+- `freeze` and `rm` answer once the VMM's memory is back on the host, and the rest of its teardown finishes in the background (`rm` 26 to 5 ms); a machine with volumes still waits for its VMM to die.
+- The store's overlay directory is mounted inside the VMM's own mount namespace (Linux 5.12+), so it no longer shows up in the host's mount table.
+- `/run/kindling` is a tmpfs inside the guest; `save` hashes while it syncs.
 - Freeze and thaw are faster on Linux (docs/optimizacion-extrema.md):
   - Thawing a copy of a golden is about 2.4× faster (63 → 26 ms on the lab). With the CoW store, freeze now prebuilds the memory the next thaw loads (#349).
   - Freeze punches the zero pages of a dump in the daemon instead of running `fallocate --dig-holes` (146 → 78 ms), and refuses a dump that is a symlink or has a second hard link (#350).
