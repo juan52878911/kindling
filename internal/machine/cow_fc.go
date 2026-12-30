@@ -535,6 +535,12 @@ var montajesPropios = sync.OnceValue(func() bool {
 // ni entra en otro sistema de ficheros, por si algo se montó entre medias.
 func (m *Manager) borrarJail(id string) error {
 	base := filepath.Join(m.jailBase(), "firecracker", id)
+	// Sin directorio no hay nada montado dentro: un punto de montaje no se puede
+	// borrar. Es lo normal al despertar, y la tabla de montajes crece con las
+	// máquinas.
+	if _, err := os.Lstat(base); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	canon := rutaCanonica(base)
 	for i := 0; ; i++ {
 		f, err := os.Open("/proc/self/mountinfo")

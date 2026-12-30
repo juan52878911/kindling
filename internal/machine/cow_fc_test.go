@@ -62,6 +62,9 @@ func TestBorrarJailSinBind(t *testing.T) {
 	if _, err := os.Lstat(base); !os.IsNotExist(err) {
 		t.Errorf("el jail sigue: %v", err)
 	}
+	if err := m.borrarJail("id1"); err != nil {
+		t.Errorf("sin jaula no hay nada que borrar: %v", err)
+	}
 	// Una instancia sin overlay en el almacén no monta nada en su jail.
 	if err := m.prepararBindsJail("id2"); err != nil {
 		t.Errorf("prepararBindsJail sin almacén: %v", err)
