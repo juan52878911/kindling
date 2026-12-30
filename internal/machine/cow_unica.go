@@ -133,7 +133,7 @@ func (m *Manager) unicaCopia(ctx context.Context, name string) error {
 		return err
 	}
 	espejo := filepath.Join(m.alm.dirBases(name), claveBase(fi)+sufijoBaseMemoria)
-	fd, err := abrirMontaje(espejo)
+	fd, err := abrirMontaje(espejo, mountAttrRDONLY)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			m.sinUnica.Store(true)
@@ -184,7 +184,7 @@ func (m *Manager) montarUnica(id string, pid int, espejo string) error {
 	if espejo == "" {
 		return nil
 	}
-	if err := montarEnVMM(pid, m.jailRoot(id), espejo); err != nil {
+	if err := montarEnVMM(pid, m.jailRoot(id), espejo, mountAttrRDONLY); err != nil {
 		// Los próximos snapshots conservan su original.
 		if !errors.Is(err, os.ErrNotExist) {
 			m.sinUnica.Store(true)
@@ -194,8 +194,8 @@ func (m *Manager) montarUnica(id string, pid int, espejo string) error {
 	return nil
 }
 
-// abrirMontaje da un montaje suelto, de solo lectura, del fichero ruta.
-func abrirMontaje(ruta string) (int, error) {
+// abrirMontaje da un montaje suelto de ruta, con atributos de más.
+func abrirMontaje(ruta string, atributos uint64) (int, error) {
 	p, err := syscall.BytePtrFromString(ruta)
 	if err != nil {
 		return -1, err
@@ -206,7 +206,7 @@ func abrirMontaje(ruta string) (int, error) {
 		return -1, fmt.Errorf("open_tree: %w", e)
 	}
 	vacio := [1]byte{}
-	at := atributosMontaje{poner: mountAttrRDONLY | mountAttrNOSUID | mountAttrNODEV | mountAttrNOEXEC}
+	at := atributosMontaje{poner: atributos | mountAttrNOSUID | mountAttrNODEV | mountAttrNOEXEC}
 	if _, _, e := syscall.Syscall6(sysMountSetattr, fd, uintptr(unsafe.Pointer(&vacio)), atEmptyPath,
 		uintptr(unsafe.Pointer(&at)), unsafe.Sizeof(at), 0); e != 0 {
 		_ = syscall.Close(int(fd))
@@ -217,8 +217,8 @@ func abrirMontaje(ruta string) (int, error) {
 
 // montarEnVMM monta ruta, en esa misma ruta, en el espacio de montajes de pid,
 // cuya raíz tiene que ser ya jaula.
-func montarEnVMM(pid int, jaula, ruta string) error {
-	fd, err := abrirMontaje(ruta)
+func montarEnVMM(pid int, jaula, ruta string, atributos uint64) error {
+	fd, err := abrirMontaje(ruta, atributos)
 	if err != nil {
 		return err
 	}

@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -459,23 +460,67 @@ func (m *Manager) dirBindJail(id string) string {
 // montajes y hace un bind RECURSIVO del chroot sobre sí mismo antes del
 // pivot_root, así que se lleva los montajes que ya haya debajo. Uno hecho
 // después dependería de la propagación del montaje del anfitrión.
+//
+// Si se puede, aquí solo deja el punto de montaje: el directorio entra después,
+// en el espacio de montajes del propio VMM (montarAlmacenEnVMM). Un montaje en
+// la tabla del anfitrión, que cada systemd relee entera, eran ~50 ms de CPU por
+// ciclo de vida de una máquina.
 func (m *Manager) prepararBindsJail(id string) error {
-	if m.alm == nil {
+	src, dst := m.bindAlmacen(id)
+	if src == "" {
 		return nil
 	}
-	src := m.alm.dirInstancia(id)
-	if fi, err := os.Lstat(src); err != nil || !fi.IsDir() {
-		return nil // su overlay no está en el almacén
-	}
-	dst := m.dirBindJail(id)
 	if err := os.MkdirAll(dst, 0o755); err != nil {
 		return err
+	}
+	if montajesPropios() {
+		return nil
 	}
 	if err := syscall.Mount(src, dst, "", syscall.MS_BIND, ""); err != nil {
 		return fmt.Errorf("binding the overlay of %s from the copy-on-write store into its jail: %w", shortID(id), err)
 	}
 	return nil
 }
+
+// bindAlmacen dice qué directorio del almacén ve la máquina id y dónde cae en su
+// jail; "" si su overlay no está en él.
+func (m *Manager) bindAlmacen(id string) (src, dst string) {
+	if m.alm == nil {
+		return "", ""
+	}
+	src = m.alm.dirInstancia(id)
+	if fi, err := os.Lstat(src); err != nil || !fi.IsDir() {
+		return "", ""
+	}
+	return src, m.dirBindJail(id)
+}
+
+// montarAlmacenEnVMM mete en la jaula del VMM pid, recién lanzado, el directorio
+// de su overlay en el almacén. Se va con él, y nadie más lo ve.
+func (m *Manager) montarAlmacenEnVMM(id string, pid int) error {
+	src, _ := m.bindAlmacen(id)
+	if src == "" || !montajesPropios() {
+		return nil
+	}
+	if err := montarEnVMM(pid, m.jailRoot(id), src, 0); err != nil {
+		return fmt.Errorf("mounting the overlay of %s from the copy-on-write store into its jail: %w", shortID(id), err)
+	}
+	return nil
+}
+
+// montajesPropios dice si este kernel sabe montar en el espacio de otro proceso
+// (Linux 5.12). Es una variable por los tests.
+var montajesPropios = sync.OnceValue(func() bool {
+	if sysSetns == 0 {
+		return false
+	}
+	fd, err := abrirMontaje("/", 0)
+	if err != nil {
+		return false
+	}
+	syscall.Close(fd)
+	return true
+})
 
 // borrarJail borra el chroot de id, desmontando antes lo que haya montado
 // dentro (el bind del almacén). Si algo sigue montado NO se borra: RemoveAll

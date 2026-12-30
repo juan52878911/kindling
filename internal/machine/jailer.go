@@ -394,6 +394,10 @@ func (m *Manager) spawnJailed(id string, n *knet.Net, cg *os.File, poblar func()
 	if err != nil {
 		return 0, "", false, err
 	}
+	if errPoblar == nil {
+		// jailer apunta el pid con el hijo ya encerrado.
+		errPoblar = m.montarAlmacenEnVMM(id, pid)
+	}
 	if errPoblar != nil {
 		_ = syscall.Kill(pid, syscall.SIGKILL)
 		return 0, "", false, errPoblar

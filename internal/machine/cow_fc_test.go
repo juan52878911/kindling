@@ -75,6 +75,7 @@ func TestBindDelAlmacenEnElJail(t *testing.T) {
 	if os.Geteuid() != 0 || os.Getenv("KLING_TEST_MOUNTS") != "1" {
 		t.Skip("needs root and KLING_TEST_MOUNTS=1")
 	}
+	sinMontajesPropios(t)
 	m := newTestManager(t)
 	m.alm = nuevoAlmacen(m.root, &Privileges{})
 	// Un tmpfs hace de almacén: lo que importa es que es otro dispositivo.
@@ -119,6 +120,7 @@ func TestBorrarJailConElBindRenombrado(t *testing.T) {
 	if os.Geteuid() != 0 || os.Getenv("KLING_TEST_MOUNTS") != "1" {
 		t.Skip("needs root and KLING_TEST_MOUNTS=1")
 	}
+	sinMontajesPropios(t)
 	m := newTestManager(t)
 	m.alm = nuevoAlmacen(m.root, &Privileges{})
 	if err := os.MkdirAll(m.alm.dir, 0o750); err != nil {
@@ -338,4 +340,13 @@ func TestAlmacenBtrfsDeVerdad(t *testing.T) {
 			t.Errorf("montado con discard: %s", l)
 		}
 	}
+}
+
+// sinMontajesPropios fuerza el bind en la tabla del anfitrión, el de los kernels
+// que no saben montar en el VMM.
+func sinMontajesPropios(t *testing.T) {
+	t.Helper()
+	prev := montajesPropios
+	montajesPropios = func() bool { return false }
+	t.Cleanup(func() { montajesPropios = prev })
 }
