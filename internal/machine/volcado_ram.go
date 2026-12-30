@@ -213,8 +213,8 @@ func (v *volcadoRAM) abrir(nombre string, uid int) (*os.File, error) {
 
 // recuperar escribe en su sitio lo volcado: snap.file en dir, y el diferencial
 // sobre acum o, si aún no hay, en nuevo, que pasa a serlo (fusionarDiff), sin las
-// páginas vacías (escribirSinVacias). Da los tramos que traía, con ellas. No sincroniza: lo hace sincronizarVolcado, y sin él no
-// hay sello.
+// páginas vacías (escribirSinVacias). Da los tramos que traía, con ellas. No
+// sincroniza: lo hace sincronizarVolcado, y sin él no hay sello.
 func (v *volcadoRAM) recuperar(ctx context.Context, uid, gid int, dir, nuevo, acum, dorado string) ([]tramo, error) {
 	snap, err := v.abrir("snap.file", uid)
 	if err != nil {
@@ -261,20 +261,6 @@ func (v *volcadoRAM) recuperar(ctx context.Context, uid, gid int, dir, nuevo, ac
 		return nil, fmt.Errorf("keeping the diff: %w", err)
 	}
 	return ts, fusionarDiff(ctx, dir, nuevo, acum)
-}
-
-// crearDelVMM crea ruta vacía y del usuario del VMM, como si la hubiera escrito
-// él.
-func crearDelVMM(ruta string, uid, gid int) error {
-	f, err := os.OpenFile(ruta, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	if os.Geteuid() != 0 {
-		return nil
-	}
-	return f.Chown(uid, gid)
 }
 
 // copiarDelVMM deja en dst, en lugar de lo que hubiera, una copia de in.

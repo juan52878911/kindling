@@ -3,6 +3,7 @@ package machine
 import (
 	"context"
 	"errors"
+	"os"
 
 	"github.com/juan52878911/kindling/pkg/api"
 )
@@ -18,5 +19,7 @@ func (m *Manager) abrirVolcadoRAM(*api.Machine) *volcadoRAM { return nil }
 func (*volcadoRAM) recuperar(context.Context, int, int, string, string, string, string) ([]tramo, error) {
 	return nil, errors.New("not on macOS")
 }
+
+func (*volcadoRAM) abrir(string, int) (*os.File, error) { return nil, errors.New("not on macOS") }
 
 func (*volcadoRAM) cerrar(bool, string) {}

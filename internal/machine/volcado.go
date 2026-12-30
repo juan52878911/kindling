@@ -307,7 +307,7 @@ func (m *Manager) borrarVolcadoParcial(id string, jailed bool, dir string) {
 // borrar se avisa y no bloquea.
 func (m *Manager) borrarVolcado(id string) {
 	dir := m.dir(id)
-	for _, f := range []string{"snap.file", "mem.file", memComprimida, memDiff, memFull, marcaOK, marcaEnCurso} {
+	for _, f := range []string{"snap.file", "mem.file", memComprimida, memDiff, memFull, marcaOK, marcaEnCurso, registroVolcado} {
 		if err := os.Remove(filepath.Join(dir, f)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			log.Printf("warning: %s: could not remove its %s: %v", shortID(id), f, err)
 		}
@@ -322,6 +322,9 @@ var errVolcadoIncompleto = errors.New("the frozen state is incomplete")
 // el FrozenAt de la máquina (nil si no consta): de después de selloDesde, el
 // volcado tiene que llevar sello.
 func volcadoValido(dir string, congelada *time.Time) error {
+	if registroValido(dir) {
+		return nil
+	}
 	falta := func(f string) error {
 		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
 			return fmt.Errorf("%w: %s is missing", errVolcadoIncompleto, f)

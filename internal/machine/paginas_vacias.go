@@ -16,35 +16,70 @@ import (
 	"path/filepath"
 )
 
-// escribirSinVacias es escribirTramos sin las páginas a cero de ts que en base
-// son un hueco. Si dst tenía ahí algo de un volcado anterior, lo perfora.
-func escribirSinVacias(ctx context.Context, in, base *os.File, dst string, ts []tramo) error {
+// separarVacias parte ts en lo que hay que guardar y las páginas que sobran: a
+// cero en in y hueco en base.
+func separarVacias(ctx context.Context, in, base *os.File, ts []tramo) (datos, vacias []tramo, err error) {
 	real, err := filepath.EvalSymlinks(base.Name())
 	if err != nil || !huecosFiables(filepath.Dir(real)) {
-		return escribirTramos(ctx, in, dst, ts)
+		return ts, nil, nil
 	}
 	fi, err := in.Stat()
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	// Donde base tiene datos, tal cual. Donde es un hueco, página a página.
-	var llenos, huecos []tramo
+	buf := make([]byte, 1<<20)
 	for _, t := range ts {
 		for off := t.ini; off < t.fin; {
 			ini, fin, err := siguientesDatosEstricto(base, off, t.fin)
 			if err != nil {
-				return err
+				return nil, nil, err
 			}
-			if ini > off {
-				huecos = append(huecos, tramo{off, ini})
+			// Donde base es un hueco, página a página.
+			for off < min(ini, fi.Size()) {
+				if err := ctx.Err(); err != nil {
+					return nil, nil, err
+				}
+				b := buf[:min(int64(len(buf)), ini-off, fi.Size()-off)]
+				if _, err := io.ReadFull(io.NewSectionReader(in, off, int64(len(b))), b); err != nil {
+					return nil, nil, err
+				}
+				for p := 0; p < len(b); p += paginaVolcado {
+					pag := b[p:min(p+paginaVolcado, len(b))]
+					n := tramo{off + int64(p), off + int64(p+len(pag))}
+					if bytes.Equal(pag, paginaCeros) {
+						vacias = anadirTramo(vacias, n)
+					} else {
+						datos = anadirTramo(datos, n)
+					}
+				}
+				off += int64(len(b))
 			}
 			if fin > ini {
-				llenos = append(llenos, tramo{ini, fin})
+				datos = anadirTramo(datos, tramo{ini, fin})
 			}
 			off = max(ini, fin)
 		}
 	}
-	if err := escribirTramos(ctx, in, dst, llenos); err != nil {
+	return datos, vacias, nil
+}
+
+// anadirTramo añade n a ts, alargando el último si le sigue.
+func anadirTramo(ts []tramo, n tramo) []tramo {
+	if u := len(ts) - 1; u >= 0 && ts[u].fin == n.ini {
+		ts[u].fin = n.fin
+		return ts
+	}
+	return append(ts, n)
+}
+
+// escribirSinVacias es escribirTramos sin las páginas que sobran
+// (separarVacias). Si dst tenía ahí algo de un volcado anterior, lo perfora.
+func escribirSinVacias(ctx context.Context, in, base *os.File, dst string, ts []tramo) error {
+	datos, vacias, err := separarVacias(ctx, in, base, ts)
+	if err != nil {
+		return err
+	}
+	if err := escribirTramos(ctx, in, dst, datos); err != nil {
 		return err
 	}
 	out, err := abrirPropio(dst, os.O_RDWR)
@@ -52,47 +87,8 @@ func escribirSinVacias(ctx context.Context, in, base *os.File, dst string, ts []
 		return err
 	}
 	defer out.Close()
-	buf := make([]byte, 1<<20)
-	for _, t := range huecos {
-		for off := t.ini; off < min(t.fin, fi.Size()); {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			n, err := in.ReadAt(buf[:min(int64(len(buf)), t.fin-off)], off)
-			if n == 0 {
-				if err == io.EOF {
-					break
-				}
-				return err
-			}
-			if err := escribirLlenas(out, buf[:n], off); err != nil {
-				return err
-			}
-			off += int64(n)
-		}
-	}
-	return nil
-}
-
-// escribirLlenas escribe b en off de out, menos sus páginas a cero, que deja
-// como huecos.
-func escribirLlenas(out *os.File, b []byte, off int64) error {
-	vacia := func(p int) bool {
-		return p+paginaVolcado <= len(b) && bytes.Equal(b[p:p+paginaVolcado], paginaCeros)
-	}
-	for p := 0; p < len(b); {
-		ini, cero := p, vacia(p)
-		for p < len(b) && vacia(p) == cero {
-			p += paginaVolcado
-		}
-		p = min(p, len(b))
-		var err error
-		if cero {
-			err = vaciar(out, tramo{off + int64(ini), off + int64(p)})
-		} else {
-			_, err = out.WriteAt(b[ini:p], off+int64(ini))
-		}
-		if err != nil {
+	for _, t := range vacias {
+		if err := vaciar(out, t); err != nil {
 			return err
 		}
 	}

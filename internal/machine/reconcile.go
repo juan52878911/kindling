@@ -30,6 +30,7 @@ import (
 // vivas. Sin esto, kling afirmaría cosas falsas: máquinas "running" cuyo proceso
 // murió, o namespaces de máquinas que ya no existen.
 func (m *Manager) reconcile() {
+	m.aplicarRegistrosPendientes()
 	resync, limpieza := m.reconciliarEstado()
 	// Los desmontajes de red, sin m.mu y de 8 en 8: cada uno son procesos
 	// (ip netns del, ip link del) y con cientos de máquinas en serie bajo el

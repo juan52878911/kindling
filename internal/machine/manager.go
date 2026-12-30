@@ -3311,7 +3311,8 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 		}
 	}
 	var nuevos []tramo
-	if enDiff {
+	conRegistro := ram != nil && diffAlmacen != "" && freezeConRegistro()
+	if enDiff && !conRegistro {
 		// Todo lo escrito desde el dorado, en un solo mem.file
 		// (diff_volcado.go). Si no se puede, la máquina sigue como estaba —
 		// pausada, con su VMM— y se reanuda como tras un volcado fallido; su
@@ -3369,78 +3370,13 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 
 	traza.paso("jail+diff")
 
-	// El VMM sigue vivo y en pausa hasta que el volcado está sellado: si el
-	// daemon muere antes, reconcile lo reanuda, y si muere después, la máquina
-	// queda warm (readoptable). Con el VMM ya muerto y el volcado sin sellar se
-	// perdía la RAM.
-	//
-	// Si despertó de un diferencial, mapea mem.full (base + diff) y lo sigue
-	// mapeando por el inodo. Un freeze diferencial ya lo retiró al fundir; uno
-	// completo (tras un commit, con el diff apagado o sin base) lo dejaría ahí,
-	// y son GiB por copia dormida en ext4.
-	_ = os.Remove(filepath.Join(dir, memFull))
-
-	// Firecracker vuelca la memoria entera, pero en una microVM recién arrancada
-	// la mayor parte son páginas a cero. Perforarlas deja el fichero disperso: el
-	// kernel devuelve ceros al leer un agujero, que es exactamente lo que había,
-	// así que la restauración no se entera. Mide ~3x menos en disco.
-	//
-	// Un diferencial NO se perfora: sus ceros son páginas que el invitado puso
-	// a cero, y un hueco diría "como en el dorado" (diff_volcado.go).
-	if !enDiff {
-		if out, err := perforarHuecos(ctx, memPath); err != nil {
-			log.Printf("warning: could not punch holes in %s: %v: %s", memPath, err, out)
-		}
-	}
-	traza.paso("huecos")
-
-	// A disco antes del sello. No alarga la pausa: elapsed se midió arriba.
+	var size int64
+	var esperarSiguiente func()
 	var serr error
-	overlay := m.overlayParaLeer(mc.ID)
-	esperarSync := enParalelo(func() { serr = sincronizarVolcado("", memPath, overlay) })
-
-	size := allocatedBytes(memPath) + allocatedBytes(snapPath)
-
-	// El sello va cuando los ficheros están completos y en su sitio (tras
-	// sacarlos de la jaula y perforarlos): es lo que dice que este volcado vale.
-	// Con el kernel instalado (K2): el Thaw lo compara, igual que runFrom con
-	// el de un dorado. Sin él (no se pudo hashear), el sello vale igual.
-	traza.paso("precarga")
-	kernelSHA, kerr := m.kernelHash()
-	if kerr != nil {
-		log.Printf("warning: %s: could not hash the kernel for the seal: %v", mc.Name, kerr)
-	}
-	traza.paso("hash-kernel")
-	cerrarVolcado(dir)
-	base := ""
-	if enDiff {
-		base = mc.DiffBase
-	}
-	// snap.file, con el sello: si sus bloques ya van de camino al disco, el fsync
-	// del sello lleva en su misma transacción el de los dos.
-	empezarEscritura(snapPath)
-	sello, selloErr := prepararSello(dir, kernelSHA, m.vmmDe(mc), base, sinAgente)
-	snapErr := sincronizarVolcado(snapPath, "", "")
-	// Sin poder sincronizar no se sella, y un volcado sin sellar NO vale: la
-	// máquina se reanuda, y su siguiente freeze es completo.
-	esperarSync()
-	traza.paso("sync")
-	esperarSiguiente := func() {}
-	if serr = errors.Join(snapErr, serr); serr != nil {
-		serr = fmt.Errorf("syncing the frozen state to disk: %w", serr)
-		if sello != nil {
-			sello.Descartar()
-		}
+	if conRegistro {
+		size, esperarSiguiente, serr = m.asentarConRegistro(ctx, mc, dir, ram, previa, sinAgente, traza)
 	} else {
-		// Con los datos ya a salvo, y no antes: compiten por el mismo disco. Solo
-		// lee el volcado, que ya no cambia, y lo que deja tiene su propia marca.
-		esperarSiguiente = enParalelo(func() { m.prepararSiguienteThaw(ctx, mc, dir, memPath, previa, nuevos, enDiff) })
-		if selloErr == nil {
-			selloErr = publicarSello(dir, sello)
-		}
-		if selloErr != nil {
-			serr = fmt.Errorf("sealing the frozen state: %w", selloErr)
-		}
+		size, esperarSiguiente, serr = m.asentarCongelada(ctx, mc, dir, snapPath, memPath, previa, nuevos, enDiff, sinAgente, traza)
 	}
 	traza.paso("sello")
 	if serr != nil {
@@ -3550,6 +3486,85 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	}
 	m.bus.Publish(api.Event{Time: now, Type: api.EvFrozen, ID: mc.ID, Name: mc.Name, Message: msg})
 	return &out, nil
+}
+
+// asentarCongelada lleva a disco el volcado de una máquina en pausa y lo sella.
+// Con error no hay sello y la máquina sigue en pausa. esperarSiguiente espera a
+// lo que se deja preparado para el siguiente thaw.
+func (m *Manager) asentarCongelada(ctx context.Context, mc *api.Machine, dir, snapPath, memPath string, previa *memoriaPrevia, nuevos []tramo, enDiff, sinAgente bool, traza *trazaFreeze) (size int64, esperarSiguiente func(), serr error) {
+	// El VMM sigue vivo y en pausa hasta que el volcado está sellado: si el
+	// daemon muere antes, reconcile lo reanuda, y si muere después, la máquina
+	// queda warm (readoptable). Con el VMM ya muerto y el volcado sin sellar se
+	// perdía la RAM.
+	//
+	// Si despertó de un diferencial, mapea mem.full (base + diff) y lo sigue
+	// mapeando por el inodo. Un freeze diferencial ya lo retiró al fundir; uno
+	// completo (tras un commit, con el diff apagado o sin base) lo dejaría ahí,
+	// y son GiB por copia dormida en ext4.
+	_ = os.Remove(filepath.Join(dir, memFull))
+
+	// Firecracker vuelca la memoria entera, pero en una microVM recién arrancada
+	// la mayor parte son páginas a cero. Perforarlas deja el fichero disperso: el
+	// kernel devuelve ceros al leer un agujero, que es exactamente lo que había,
+	// así que la restauración no se entera. Mide ~3x menos en disco.
+	//
+	// Un diferencial NO se perfora: sus ceros son páginas que el invitado puso
+	// a cero, y un hueco diría "como en el dorado" (diff_volcado.go).
+	if !enDiff {
+		if out, err := perforarHuecos(ctx, memPath); err != nil {
+			log.Printf("warning: could not punch holes in %s: %v: %s", memPath, err, out)
+		}
+	}
+	traza.paso("huecos")
+
+	// A disco antes del sello. No alarga la pausa: elapsed se midió arriba.
+	overlay := m.overlayParaLeer(mc.ID)
+	esperarSync := enParalelo(func() { serr = sincronizarVolcado("", memPath, overlay) })
+
+	size = allocatedBytes(memPath) + allocatedBytes(snapPath)
+
+	// El sello va cuando los ficheros están completos y en su sitio (tras
+	// sacarlos de la jaula y perforarlos): es lo que dice que este volcado vale.
+	// Con el kernel instalado (K2): el Thaw lo compara, igual que runFrom con
+	// el de un dorado. Sin él (no se pudo hashear), el sello vale igual.
+	traza.paso("precarga")
+	kernelSHA, kerr := m.kernelHash()
+	if kerr != nil {
+		log.Printf("warning: %s: could not hash the kernel for the seal: %v", mc.Name, kerr)
+	}
+	traza.paso("hash-kernel")
+	cerrarVolcado(dir)
+	base := ""
+	if enDiff {
+		base = mc.DiffBase
+	}
+	// snap.file, con el sello: si sus bloques ya van de camino al disco, el fsync
+	// del sello lleva en su misma transacción el de los dos.
+	empezarEscritura(snapPath)
+	sello, selloErr := prepararSello(dir, kernelSHA, m.vmmDe(mc), base, sinAgente)
+	snapErr := sincronizarVolcado(snapPath, "", "")
+	// Sin poder sincronizar no se sella, y un volcado sin sellar NO vale: la
+	// máquina se reanuda, y su siguiente freeze es completo.
+	esperarSync()
+	traza.paso("sync")
+	esperarSiguiente = func() {}
+	if serr = errors.Join(snapErr, serr); serr != nil {
+		serr = fmt.Errorf("syncing the frozen state to disk: %w", serr)
+		if sello != nil {
+			sello.Descartar()
+		}
+	} else {
+		// Con los datos ya a salvo, y no antes: compiten por el mismo disco. Solo
+		// lee el volcado, que ya no cambia, y lo que deja tiene su propia marca.
+		esperarSiguiente = enParalelo(func() { m.prepararSiguienteThaw(ctx, mc, dir, memPath, previa, nuevos, enDiff) })
+		if selloErr == nil {
+			selloErr = publicarSello(dir, sello)
+		}
+		if selloErr != nil {
+			serr = fmt.Errorf("sealing the frozen state: %w", selloErr)
+		}
+	}
+	return size, esperarSiguiente, serr
 }
 
 // prepararSiguienteThaw deja hecha y en la caché de páginas la memoria que
@@ -4296,6 +4311,10 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 	// ningún firecracker nuevo, y las máquinas vivas siguen funcionando.
 	if m.JailerBlocked != "" {
 		return nil, errors.New(m.JailerBlocked)
+	}
+	// Un freeze que un corte dejó en su registro (volcado_registro.go).
+	if _, err := m.aplicarRegistro(ctx, mc.ID); err != nil {
+		return nil, fmt.Errorf("machine %q can't be thawed: %w", mc.Name, err)
 	}
 	// Un volcado a medias no se carga: fallaría con un error de Firecracker que
 	// no señala a ninguna parte, o peor, arrancaría un invitado corrupto.
