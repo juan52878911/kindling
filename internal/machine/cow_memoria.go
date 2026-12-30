@@ -321,6 +321,9 @@ func (a *almacenCoW) actualizarMemoria(ctx context.Context, id string, diff *os.
 	if err := escribirTramos(ctx, diff, ruta, ts); err != nil {
 		return err
 	}
+	if err := vaciarHuecosDe(diff, ruta, ts); err != nil {
+		return err
+	}
 	return sincronizarPropio(ruta)
 }
 

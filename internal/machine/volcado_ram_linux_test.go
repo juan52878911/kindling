@@ -67,6 +67,19 @@ func TestTopeVolcadoRAM(t *testing.T) {
 	if n, ok := topeVolcadoRAM(mc); !ok || n != 11<<20 {
 		t.Errorf("3 MiB escritos: %d %v", n>>20, ok)
 	}
+	// La que el invitado devolvió se volcaría a ceros: tiene que caber también.
+	antes := availableMiB
+	defer func() { availableMiB = antes }()
+	medio := fmt.Sprintf("%x-%x rw-p 00000000 fe:01 77 /x/mem.file\n", 0x7f0000000000, 0x7f0000000000+156<<20)
+	poner(3, medio)
+	availableMiB = func() int { return 1024 }
+	if n, ok := topeVolcadoRAM(mc); !ok || n != 111<<20 {
+		t.Errorf("3 MiB escritos y 100 devueltos: %d %v", n>>20, ok)
+	}
+	availableMiB = func() int { return 200 }
+	if _, ok := topeVolcadoRAM(mc); ok {
+		t.Error("sin sitio en el host para lo devuelto")
+	}
 	poner(41, mapa)
 	if _, ok := topeVolcadoRAM(mc); ok {
 		t.Error("más de volcadoRAMMax en RAM")
@@ -132,12 +145,14 @@ func TestVolcadoRAMRecuperar(t *testing.T) {
 	uid, gid := os.Getuid(), os.Getgid()
 	dir := t.TempDir()
 	nuevo, acum := filepath.Join(dir, memDiff), filepath.Join(dir, "mem.file")
+	dorado := filepath.Join(t.TempDir(), "mem.file")
+	escribirPaginas(t, dorado, paginaDe('x'), nil, nil)
 	recuperar := func(snap string, paginas ...[]byte) error {
 		v, d := tmpfsFalso(t)
 		defer v.cerrar(false, "")
 		escribir(t, filepath.Join(d, "snap.file"), snap)
 		escribirPaginas(t, filepath.Join(d, memDiff), paginas...)
-		_, err := v.recuperar(context.Background(), uid, gid, dir, nuevo, acum)
+		_, err := v.recuperar(context.Background(), uid, gid, dir, nuevo, acum, dorado)
 		return err
 	}
 	if err := recuperar("uno", paginaDe('A'), nil, paginaDe('C')); err != nil {
@@ -163,20 +178,28 @@ func TestVolcadoRAMRecuperar(t *testing.T) {
 	// Sin el fichero de la memoria no hay volcado que valga.
 	v, d := tmpfsFalso(t)
 	escribir(t, filepath.Join(d, "snap.file"), "tres")
-	if _, err := v.recuperar(context.Background(), uid, gid, dir, nuevo, acum); err == nil {
+	if _, err := v.recuperar(context.Background(), uid, gid, dir, nuevo, acum, dorado); err == nil {
 		t.Error("sin mem no dio error")
 	}
 	v.cerrar(false, "")
 	if es, _ := os.ReadDir(d); len(es) != 0 {
 		t.Errorf("cerrar deja %d ficheros en RAM", len(es))
 	}
+	// Sin el dorado no se sabe qué páginas sobran, ni hay thaw posible.
+	v, d = tmpfsFalso(t)
+	escribir(t, filepath.Join(d, "snap.file"), "x")
+	escribirPaginas(t, filepath.Join(d, memDiff), paginaDe('A'))
+	if _, err := v.recuperar(context.Background(), uid, gid, dir, nuevo, acum, dorado+".no"); err == nil {
+		t.Error("sin el dorado no dio error")
+	}
+	v.cerrar(false, "")
 	// Un acumulado que no es un fichero (alguien lo cambió) no se toca.
 	raro := t.TempDir()
 	v, d = tmpfsFalso(t)
 	defer v.cerrar(false, "")
 	escribir(t, filepath.Join(d, "snap.file"), "x")
 	escribirPaginas(t, filepath.Join(d, memDiff), paginaDe('A'))
-	if _, err := v.recuperar(context.Background(), uid, gid, dir, nuevo, raro); err == nil {
+	if _, err := v.recuperar(context.Background(), uid, gid, dir, nuevo, raro, dorado); err == nil {
 		t.Error("fundió sobre un directorio")
 	}
 }

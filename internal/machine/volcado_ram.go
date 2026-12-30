@@ -43,9 +43,14 @@ const (
 	// dirVolcadoRAM es dónde ve el VMM el tmpfs dentro de su jaula.
 	dirVolcadoRAM = "/volcado"
 
-	// volcadoRAMMax es lo más que se vuelca en RAM. Un diferencial mayor
-	// ocuparía dos veces la memoria del host justo cuando se quiere liberar.
+	// volcadoRAMMax es lo más que se vuelca en RAM de lo que la máquina tiene
+	// escrito. Un diferencial mayor ocuparía dos veces la memoria del host justo
+	// cuando se quiere liberar.
 	volcadoRAMMax = 48 << 20
+	// volcadoRAMDevueltaMax es lo más que puede ocupar además, a ceros, la RAM que
+	// el invitado escribió y luego devolvió. Cuánta es no se sabe hasta volcarla:
+	// solo que no pasa de la devuelta.
+	volcadoRAMDevueltaMax = 512 << 20
 	// volcadoRAMHolgura cubre lo que no se ve en la memoria del VMM: snap.file
 	// (unos KiB) y el redondeo de los contadores del kernel, que van por CPU.
 	volcadoRAMHolgura = 8 << 20
@@ -93,11 +98,17 @@ func topeVolcadoRAM(mc *api.Machine) (int64, bool) {
 			devuelta -= int64(maps[i].fin - maps[i].ini)
 		}
 	}
-	tope := anon + max(devuelta, 0) + volcadoRAMHolgura
+	devuelta = max(devuelta, 0)
+	tope := anon + devuelta + volcadoRAMHolgura
 	// Las páginas del tmpfs cuentan en el cgroup del VMM.
 	ram := memoriaCgroup(mc)
 	techo := int64(ram+margenMemoriaVMM(ram)) << 20
-	return tope, tope <= volcadoRAMMax && anon+tope+32<<20 <= techo
+	cabe := anon+volcadoRAMHolgura <= volcadoRAMMax && anon+tope+32<<20 <= techo
+	if cabe && tope > volcadoRAMMax {
+		// Casi nunca se llena, pero si se llena tiene que caber en el host.
+		cabe = devuelta <= volcadoRAMDevueltaMax && int64(availableMiB())<<20 >= 2*tope
+	}
+	return tope, cabe
 }
 
 // memoriaAnonima es la memoria privada del proceso pid, en RAM y en swap.
@@ -201,10 +212,10 @@ func (v *volcadoRAM) abrir(nombre string, uid int) (*os.File, error) {
 }
 
 // recuperar escribe en su sitio lo volcado: snap.file en dir, y el diferencial
-// sobre acum o, si aún no hay, en nuevo, que pasa a serlo (fusionarDiff). Da
-// los tramos que traía. No sincroniza: lo hace sincronizarVolcado, y sin él no
+// sobre acum o, si aún no hay, en nuevo, que pasa a serlo (fusionarDiff), sin las
+// páginas vacías (escribirSinVacias). Da los tramos que traía, con ellas. No sincroniza: lo hace sincronizarVolcado, y sin él no
 // hay sello.
-func (v *volcadoRAM) recuperar(ctx context.Context, uid, gid int, dir, nuevo, acum string) ([]tramo, error) {
+func (v *volcadoRAM) recuperar(ctx context.Context, uid, gid int, dir, nuevo, acum, dorado string) ([]tramo, error) {
 	snap, err := v.abrir("snap.file", uid)
 	if err != nil {
 		return nil, err
@@ -222,11 +233,16 @@ func (v *volcadoRAM) recuperar(ctx context.Context, uid, gid int, dir, nuevo, ac
 	if err != nil {
 		return nil, fmt.Errorf("finding the diff's data: %w", err)
 	}
+	base, err := os.Open(dorado)
+	if err != nil {
+		return nil, err
+	}
+	defer base.Close()
 	if fi, err := os.Lstat(acum); err == nil {
 		if !fi.Mode().IsRegular() {
 			return nil, fmt.Errorf("%s is not a regular file", acum)
 		}
-		if err := escribirTramos(ctx, diff, acum, ts); err != nil {
+		if err := escribirSinVacias(ctx, diff, base, acum, ts); err != nil {
 			return nil, fmt.Errorf("merging the diff onto the previous one: %w", err)
 		}
 		if err := os.Remove(nuevo); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -241,7 +257,7 @@ func (v *volcadoRAM) recuperar(ctx context.Context, uid, gid int, dir, nuevo, ac
 			return nil, err
 		}
 	}
-	if err := escribirTramos(ctx, diff, nuevo, ts); err != nil {
+	if err := escribirSinVacias(ctx, diff, base, nuevo, ts); err != nil {
 		return nil, fmt.Errorf("keeping the diff: %w", err)
 	}
 	return ts, fusionarDiff(ctx, dir, nuevo, acum)

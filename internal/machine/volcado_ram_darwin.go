@@ -15,7 +15,7 @@ type volcadoRAM struct{}
 
 func (m *Manager) abrirVolcadoRAM(*api.Machine) *volcadoRAM { return nil }
 
-func (*volcadoRAM) recuperar(context.Context, int, int, string, string, string) ([]tramo, error) {
+func (*volcadoRAM) recuperar(context.Context, int, int, string, string, string, string) ([]tramo, error) {
 	return nil, errors.New("not on macOS")
 }
 

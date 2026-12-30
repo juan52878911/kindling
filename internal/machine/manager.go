@@ -3328,7 +3328,7 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 			if nuevo == "" {
 				nuevo = filepath.Join(dir, memDiff)
 			}
-			nuevos, ferr = ram.recuperar(ctx, m.uidJail(), m.gidJail(), dir, nuevo, acum)
+			nuevos, ferr = ram.recuperar(ctx, m.uidJail(), m.gidJail(), dir, nuevo, acum, mc.DiffBase)
 		} else {
 			if previa != nil {
 				nuevos = tramosConDatos(memPath)
