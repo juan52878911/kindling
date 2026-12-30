@@ -477,6 +477,9 @@ func (m *Manager) commit(ctx context.Context, ref, name string, replace bool, co
 			log.Printf("commit %s: the guest handed back ~%d MiB before the dump", mc.Name, n)
 		}
 		apreton = time.Since(t0)
+		// Y que escriba lo que tenga pendiente: si no, va en la memoria del
+		// dorado y cada copia lo escribe otra vez en su disco al congelarse.
+		m.flushVolume(mc, true)
 
 		pausaPedida = true
 		if err := c.Pause(ctx); err != nil {

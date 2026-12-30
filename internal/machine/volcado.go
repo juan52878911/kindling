@@ -171,16 +171,32 @@ func errorDelVMM(err error) bool {
 // los lleva. diffBase, si el mem.file es un diferencial, es su base
 // (diff_volcado.go).
 func sellarVolcado(dir, kernelSHA, vmm, diffBase string, sinAgente bool) error {
-	snapSHA, err := digest.File(filepath.Join(dir, "snap.file"))
+	p, err := prepararSello(dir, kernelSHA, vmm, diffBase, sinAgente)
 	if err != nil {
 		return err
+	}
+	return publicarSello(dir, p)
+}
+
+// prepararSello es sellarVolcado hasta el rename: el sello, ya en disco pero sin
+// su nombre, que no dice nada de nadie. Así va a la vez que los datos, y
+// publicarlo espera a que estén a salvo.
+func prepararSello(dir, kernelSHA, vmm, diffBase string, sinAgente bool) (*durable.Preparado, error) {
+	snapSHA, err := digest.File(filepath.Join(dir, "snap.file"))
+	if err != nil {
+		return nil, err
 	}
 	fi, err := os.Stat(filepath.Join(dir, "mem.file"))
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err := escribirSello(dir, sello{Cabecera: esquema.Cabecera{Schema: versionSello}, SnapSHA256: snapSHA, MemBytes: fi.Size(),
-		At: time.Now(), KernelSHA256: kernelSHA, VMM: vmm, DiffBase: diffBase, SinAgente: sinAgente, Arch: runtime.GOARCH}); err != nil {
+	b, _ := json.Marshal(sello{Cabecera: esquema.Cabecera{Schema: versionSello}, SnapSHA256: snapSHA, MemBytes: fi.Size(),
+		At: time.Now(), KernelSHA256: kernelSHA, VMM: vmm, DiffBase: diffBase, SinAgente: sinAgente, Arch: runtime.GOARCH})
+	return durable.Preparar(filepath.Join(dir, marcaOK), b, 0o600)
+}
+
+func publicarSello(dir string, p *durable.Preparado) error {
+	if err := p.Publicar(); err != nil {
 		return err
 	}
 	// Un mem.lz4 de antes (un corte entre su rename y su sello) ya no es de
@@ -214,18 +230,19 @@ func escribirSello(dir string, s sello) error {
 // El overlay puede estar en un directorio del VMM: sin seguir enlaces (un
 // enlace se salta, el overlay de verdad lo da overlayParaLeer) y solo un
 // fichero regular.
+//
+// Cada sistema de ficheros por su lado: snap está en la raíz de datos, y mem y el
+// overlay suelen estar en el almacén.
 func sincronizarVolcado(snap, mem, overlay string) error {
-	if err := ordenarFichero(snap, 0, durable.Ordenar); err != nil {
-		return err
+	var errMem error
+	esperarMem := enParalelo(func() { errMem = ordenarFichero(mem, 0, durable.Ordenar) })
+	errSnap := ordenarFichero(snap, 0, durable.Ordenar)
+	errOverlay := ordenarFichero(overlay, syscall.O_NOFOLLOW, durable.Ordenar)
+	esperarMem()
+	if errors.Is(errOverlay, syscall.ELOOP) {
+		errOverlay = nil
 	}
-	if err := ordenarFichero(mem, 0, durable.Ordenar); err != nil {
-		return err
-	}
-	err := ordenarFichero(overlay, syscall.O_NOFOLLOW, durable.Ordenar)
-	if errors.Is(err, syscall.ELOOP) {
-		return nil
-	}
-	return err
+	return errors.Join(errSnap, errMem, errOverlay)
 }
 
 // sincronizarFichero asienta ruta en el disco físico por sí solo (File.Sync:

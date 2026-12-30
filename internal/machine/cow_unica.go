@@ -218,23 +218,42 @@ func abrirMontaje(ruta string) (int, error) {
 // montarEnVMM monta ruta, en esa misma ruta, en el espacio de montajes de pid,
 // cuya raíz tiene que ser ya jaula.
 func montarEnVMM(pid int, jaula, ruta string) error {
-	if sysSetns == 0 {
-		return errors.New("setns is not known on this architecture")
-	}
 	fd, err := abrirMontaje(ruta)
 	if err != nil {
 		return err
 	}
 	defer syscall.Close(fd)
+	return moverMontajeAVMM(fd, pid, jaula, ruta)
+}
+
+// moverMontajeAVMM pone el montaje suelto fd en ruta, dentro de la jaula de pid.
+func moverMontajeAVMM(fd, pid int, jaula, ruta string) error {
+	p, err := syscall.BytePtrFromString(ruta)
+	if err != nil {
+		return err
+	}
+	return enMontajesDelVMM(pid, jaula, func() error {
+		vacio := [1]byte{}
+		fdcwd := atFDCWD
+		if _, _, e := syscall.RawSyscall6(sysMoveMount, uintptr(fd), uintptr(unsafe.Pointer(&vacio)),
+			uintptr(fdcwd), uintptr(unsafe.Pointer(p)), moveMountFEmpty, 0); e != 0 {
+			return fmt.Errorf("move_mount: %w", e)
+		}
+		return nil
+	})
+}
+
+// enMontajesDelVMM ejecuta f en el espacio de montajes de pid, cuya raíz tiene
+// que ser ya jaula.
+func enMontajesDelVMM(pid int, jaula string, f func() error) error {
+	if sysSetns == 0 {
+		return errors.New("setns is not known on this architecture")
+	}
 	ns, err := syscall.Open(filepath.Join("/proc", strconv.Itoa(pid), "ns/mnt"), syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		return err
 	}
 	defer syscall.Close(ns)
-	p, err := syscall.BytePtrFromString(ruta)
-	if err != nil {
-		return err
-	}
 	var suya, raiz syscall.Stat_t
 	if err := syscall.Stat(jaula, &suya); err != nil {
 		return err
@@ -249,13 +268,7 @@ func montarEnVMM(pid int, jaula, ruta string) error {
 		if err := syscall.Stat("/", &raiz); err != nil || raiz.Dev != suya.Dev || raiz.Ino != suya.Ino {
 			return errors.New("the VMM is not inside its jail")
 		}
-		vacio := [1]byte{}
-		fdcwd := atFDCWD
-		if _, _, e := syscall.RawSyscall6(sysMoveMount, uintptr(fd), uintptr(unsafe.Pointer(&vacio)),
-			uintptr(fdcwd), uintptr(unsafe.Pointer(p)), moveMountFEmpty, 0); e != 0 {
-			return fmt.Errorf("move_mount: %w", e)
-		}
-		return nil
+		return f()
 	})
 }
 

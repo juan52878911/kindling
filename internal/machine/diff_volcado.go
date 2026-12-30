@@ -234,11 +234,9 @@ func escribirTramo(ctx context.Context, in, out *os.File, off, tam int64, clonar
 // fusionarDiff deja en acum todo lo escrito desde el dorado: el diff que
 // acaba de volcar el VMM (diff) sobre el que ya hubiera, o él solo si es el
 // primero (un rename: los dos están en el mismo sitio, el directorio de la
-// máquina o el almacén). Si acum no es machines/<id>/mem.file (vive en el
-// almacén), machines/<id>/mem.file pasa a ser un enlace a él, como el overlay
-// (cow_memoria.go). Retira mem.full, que ya no mapea nadie.
+// máquina o el almacén). No sincroniza: quien sella lo hace antes
+// (sincronizarVolcado).
 func fusionarDiff(ctx context.Context, dir, diff, acum string) error {
-	mem := filepath.Join(dir, "mem.file")
 	switch fi, err := os.Lstat(acum); {
 	case errors.Is(err, os.ErrNotExist):
 		if err := os.Rename(diff, acum); err != nil {
@@ -249,13 +247,22 @@ func fusionarDiff(ctx context.Context, dir, diff, acum string) error {
 	case !fi.Mode().IsRegular():
 		return fmt.Errorf("%s is not a regular file", acum)
 	default:
-		if err := aplicarDiff(ctx, diff, acum); err != nil {
+		if err := escribirDiff(ctx, diff, acum); err != nil {
 			return fmt.Errorf("merging the diff onto the previous one: %w", err)
 		}
 		if err := os.Remove(diff); err != nil {
 			return err
 		}
 	}
+	return enlazarAcumulado(dir, acum)
+}
+
+// enlazarAcumulado deja acum como el volcado de dir. Si no es
+// machines/<id>/mem.file (vive en el almacén), machines/<id>/mem.file pasa a ser
+// un enlace a él, como el overlay (cow_memoria.go). Retira mem.full, que ya no
+// mapea nadie.
+func enlazarAcumulado(dir, acum string) error {
+	mem := filepath.Join(dir, "mem.file")
 	if acum != mem {
 		// Ya fundido, el VMM no vuelve a escribirlo: solo lectura por grupo,
 		// como mem.full. Lo que escriba, lo escribe en un mem.diff nuevo.
