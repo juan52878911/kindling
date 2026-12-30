@@ -173,14 +173,9 @@ func TestEnHiloDesechableNuncaEsElPrincipal(t *testing.T) {
 	wg.Wait()
 }
 
-// TestAyudanteJaula no es una prueba: es el «VMM» de TestMontarEnVMM. Se
-// encierra en KLING_TEST_JAULA como jailer y, por cada línea que recibe,
-// intenta leer y escribir KLING_TEST_FICHERO.
-func TestAyudanteJaula(t *testing.T) {
-	jaula := os.Getenv("KLING_TEST_JAULA")
-	if jaula == "" {
-		t.Skip("solo como proceso hijo")
-	}
+// encerrar mete este proceso en jaula, como jailer.
+func encerrar(t *testing.T, jaula string) {
+	t.Helper()
 	pasos := []error{
 		syscall.Mount("", "/", "", syscall.MS_REC|syscall.MS_SLAVE, ""),
 		syscall.Mount(jaula, jaula, "", syscall.MS_BIND|syscall.MS_REC, ""),
@@ -193,6 +188,17 @@ func TestAyudanteJaula(t *testing.T) {
 			t.Fatalf("paso %d: %v", i, err)
 		}
 	}
+}
+
+// TestAyudanteJaula no es una prueba: es el «VMM» de TestMontarEnVMM. Se
+// encierra en KLING_TEST_JAULA como jailer y, por cada línea que recibe,
+// intenta leer y escribir KLING_TEST_FICHERO.
+func TestAyudanteJaula(t *testing.T) {
+	jaula := os.Getenv("KLING_TEST_JAULA")
+	if jaula == "" {
+		t.Skip("solo como proceso hijo")
+	}
+	encerrar(t, jaula)
 	os.Stdout.WriteString("dentro\n")
 	r := bufio.NewReader(os.Stdin)
 	if _, err := r.ReadString('\n'); err != nil {
