@@ -817,10 +817,27 @@ func (g *Scheduler) topeReplicas(service string) int {
 // proxyInvitado arma el proxy hacia una microVM, sin la credencial del gateway.
 func proxyInvitado(target *url.URL) *httputil.ReverseProxy {
 	p := httputil.NewSingleHostReverseProxy(target)
+	p.BufferPool = ProxyBuffers
 	sinCredencialDelGateway(p)
 	soloRespuestaPermitida(p)
 	return p
 }
+
+// ProxyBuffers son los búferes con los que un ReverseProxy copia el cuerpo de
+// la respuesta. Sin ellos pide 32 KiB por petición: más de la mitad de lo que
+// reservaba el camino de una sesión MCP.
+var ProxyBuffers httputil.BufferPool = &buferesProxy{}
+
+type buferesProxy struct{ p sync.Pool }
+
+func (b *buferesProxy) Get() []byte {
+	if v, ok := b.p.Get().(*[32 << 10]byte); ok {
+		return v[:]
+	}
+	return make([]byte, 32<<10)
+}
+
+func (b *buferesProxy) Put(buf []byte) { b.p.Put((*[32 << 10]byte)(buf)) }
 
 // cabecerasDelInvitado son las cabeceras de respuesta que el otro lado puede
 // imponer al cliente: las del protocolo MCP (Streamable HTTP) y las de HTTP que
