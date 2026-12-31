@@ -529,7 +529,7 @@ El primer freeze es la medida que más baila: tiene dos modos, a unos 100 y a un
 
 La pérdida de 1,4 ms del primer proceso de alpine `-fresh`, apuntada en la primera versión de esta sección, era ruido de 5 muestras. Con 40 parejas son 0,1 ms.
 
-**Lo que empeora:** de una en una, nada que se sostenga al repetir. Con 12 a la vez sí hay dos cosas, apuntadas más abajo. El `run -from` de python da +1,4 ms en este banco y 0 en el anterior. El primer proceso cambia mucho de un snapshot a otro (alpine tras el thaw, de 7,2 a 11,7 ms según el dorado), así que se comparó con 4 dorados y 6 snapshots de imagen por lado: queda igual.
+**Lo que empeora:** nada que se sostenga al repetir, ni de una en una ni con 12 a la vez. El `run -from` de python da +1,4 ms en este banco y 0 en el anterior. El primer proceso cambia mucho de un snapshot a otro (alpine tras el thaw, de 7,2 a 11,7 ms según el dorado), así que se comparó con 4 dorados y 6 snapshots de imagen por lado: queda igual.
 
 Al cerrar la tanda se repitió la comparación con `bae9432d`, 24 parejas por imagen. p50 en ms, y la mediana de las diferencias con su intervalo:
 
@@ -564,24 +564,31 @@ El primer proceso de python daba ahí +2,1 ms [+1,3, +3,3], con un solo snapshot
 
 ### Con varias máquinas a la vez
 
-12 máquinas con cada orden lanzada a la vez, en un host de 4 núcleos, `bae9432d` contra el final de la tanda. 8 vueltas por imagen: p50 en ms, y entre corchetes el intervalo del 95 % de la diferencia entre parejas.
+12 máquinas con cada orden lanzada a la vez, en un host de 4 núcleos, `bae9432d` contra esta tanda ya unida a los demás cambios de la 1.0. 16 vueltas por imagen: p50 en ms, y entre corchetes el intervalo del 95 % de la diferencia entre parejas.
 
 | 12 a la vez | alpine | node |
 |---|---|---|
-| run | 174 → 167 [−46, +15] | 208 → 183 [−46, +16] |
-| run, la más lenta | 228 → 213 [−45, −2] | 314 → 264 [−79, −15] |
-| exec tras el run | 22,9 → 20,1 [−6,5, −0,4] | 170 → 214 [0, +66] |
-| run y exec, la tanda entera | 274 → 250 [−51, −7] | 573 → 529 [−56, −5] |
-| freeze, 1.º | 509 → 508 [−266, +69] | 977 → 720 [−397, +20] |
-| thaw | 106 → 126 [−26, +19] | 122 → 72 [−202, −21] |
-| primer proceso tras el thaw | 25,4 → 31,4 [+2,6, +11] | 189 → 183 [−35, +21] |
-| freeze, 2.º | 487 → 168 [−330, −291] | 1021 → 453 [−842, −301] |
-| thaw, 2.º | 79,1 → 65,6 [−222, −6] | 163 → 75,6 [−234, −10] |
-| primer proceso tras el 2.º thaw | 27,1 → 20,9 [−9,3, −0,9] | 175 → 177 [−11, +17] |
-| rm | 50,0 → 20,9 [−42, −24] | 54,9 → 28,3 [−34, −19] |
-| CPU por máquina, dos ciclos | 220 → 185 [−42, −29] | 457 → 424 [−40, −24] |
+| run | 173 → 153 [−40, −6] | 204 → 206 [−39, +30] |
+| exec tras el run | 19,5 → 19,7 [−2,1, +2,7] | 207 → 162 [−65, +3] |
+| freeze, 1.º | 495 → 225 [−306, −222] | 933 → 538 [−563, −250] |
+| thaw | 106 → 70,6 [−41, −26] | 298 → 241 [−155, +74] |
+| primer proceso tras el thaw | 29,4 → 28,0 [−3,5, +5,6] | 182 → 181 [−14, +8,6] |
+| freeze, 2.º | 474 → 152 [−385, −293] | 868 → 317 [−624, −341] |
+| thaw, 2.º | 84,7 → 65,6 [−38, −11] | 205 → 67,5 [−220, −21] |
+| primer proceso tras el 2.º thaw | 21,7 → 22,7 [−1,9, +1,8] | 178 → 187 [−8,2, +20] |
+| rm | 50,1 → 17,8 [−34, −28] | 61,6 → 29,5 [−40, −24] |
+| CPU por máquina, dos ciclos | 231 → 186 [−53, −39] | 465 → 427 [−52, −35] |
 
-**Lo que empeora con 12 a la vez:** el primer exec de node tras el `run` tarda ~38 ms más, y el primer proceso de alpine tras el primer thaw, 5. Las órdenes de antes contestan primero, y lo que dejan en segundo plano se cruza con la siguiente. La tanda entera de `run` y exec sale mejor en las dos. La de thaw y primer proceso baja 75 ms en node [−219, −49], y en alpine no se distingue.
+La versión anterior de esta sección, con 8 vueltas, decía que el primer exec de node tras el `run` empeoraba 38 ms y el primer proceso de alpine 5. No se repite: en 20 vueltas nuevas el exec sale en +1,9 ms [−28, +18], con un segundo de pausa en +0,4 [−11, +6], y en la tabla de arriba, mejor. Era ruido.
+
+**La cola del thaw.** En una de cada cuatro tandas, cada carga pasaba de 4 a unos 90 ms. La memoria ya estaba en caché. Lo que tardaba era el fsync que retira el sello del volcado: con el disco ocupado, el thaw lo esperaba con uno de los dos turnos de arranque cogido y los demás hacían cola detrás. Ahora, si el fsync pasa de 15 ms, el thaw cede el turno y lo vuelve a pedir para cargar. El invitado sigue sin correr hasta que el sello está retirado en disco. 28 tandas por imagen, con el mismo agente en los dos lados:
+
+| tanda de 12, ms: p50 (p95) | alpine | node |
+|---|---|---|
+| thaw | 103 (518) → 104 (213) | 135 (510) → 126 (278) |
+| thaw, 2.º | 93,9 (497) → 93,8 (209) | 104 (541) → 105 (224) |
+
+La mediana no cambia: un fsync normal tarda menos de esos 15 ms y conserva su turno.
 
 Lo que cambia cada mejora, en parejas alternadas y con su intervalo del 95 %:
 
@@ -590,6 +597,31 @@ Lo que cambia cada mejora, en parejas alternadas y con su intervalo del 95 %:
 - **Perforar antes, de una en una (32 parejas):** el segundo freeze baja 1,6 ms en alpine [−3,7, −0,6], 3,1 en node [−5,2, −1,2] y 3,0 en python [−4,5, −1,1]. La CPU por ciclo baja 5,4 en node [−7,8, −0,9] y 4,0 en python [−7,3, −1,0]. El `rm` de python sube 0,4 [0,0, +0,8]; en las otras dos no se mueve.
 
 **De dónde salen los p95.** El primer freeze de node tarda a veces 130-370 ms en vez de 100. Con la traza de pasos, lo que crece es la sincronización: 60 ms en vez de 28. Pasa en las primeras máquinas tras un rato largo de escrituras seguidas y se va solo. No sale al reiniciar el daemon ni tras un rato parado. Todo apunta al disco del host, que comparten las dos versiones.
+
+### La salida de los procesos
+
+El agente mandaba un evento por cada lectura, y cada evento pasa por el invitado, el daemon y el cliente. Un programa que escribe en trozos pequeños producía miles. El primer trozo sigue saliendo en el acto. Lo que llega menos de 1 ms después del envío anterior se junta y espera como mucho ese milisegundo. El orden entre stdout y stderr se conserva.
+
+24 parejas con el mismo `kling` y los dos agentes, p50:
+
+| exec | ms | CPU, ms |
+|---|---|---|
+| alpine, 8 MiB con `head` | 900 → 164 | 1310 → 239 |
+| alpine, 8 MiB en trozos de 1 KiB | 116 → 75 | 197 → 147 |
+| alpine, 8 MiB en trozos de 64 KiB | 59 → 52 | |
+| alpine, 2.000 líneas | 47,8 → 29,0 | 83 → 33 |
+| alpine, 20 líneas | 3,4 → 1,9 | 5,7 → 2,7 |
+| alpine, una línea | 1,5 → 1,5 | |
+| python, 8 MiB con `print` | 172 → 132 [−103, +0,8] | |
+
+Los procesos de fondo guardan su salida en un anillo que tenía un trozo por escritura. Ahora las escrituras pequeñas del mismo flujo comparten trozo, y quien sigue la salida la recibe junta. Guardar 1 MiB escrito byte a byte ocupaba 60 MiB de la memoria del invitado y ahora ocupa 1,2 (medido en un test del paquete). 16 parejas en microVM:
+
+| proceso de fondo, python | ms | CPU, ms |
+|---|---|---|
+| 300.000 bytes de uno en uno | 1272 → 977 [−426, −212] | 1651 → 1051 [−725, −471] |
+| 8 MiB en trozos de 1 KiB | 76,5 → 61,9 [−25, +5,9] | 118 → 90 [−43, +3,2] |
+| 20 líneas | 2,8 → 3,1 [−0,7, +0,6] | 5,0 → 3,5 [−2,2, −0,5] |
+| una línea | 1,8 → 1,8 | 2,8 → 2,8 |
 
 ### Apagado: el freeze en una sola escritura
 
@@ -659,6 +691,13 @@ Una revisión independiente del diff encontró seis fallos. Cada arreglo lleva u
 - **Si no se puede montar dentro de la jaula, se monta en el host como antes**, en vez de fallar.
 - **`/run/kindling` pasa a ser un enlace**, para no romper los entrypoints que vacían `/run`.
 
+Una segunda revisión encontró cuatro más. Los cuatro se confirmaron y están corregidos:
+
+- **La generación se escribía a través de `/run/kindling`.** Si la imagen deja `/run` escribible, un usuario sin privilegios podía cambiar ese enlace y hacer que root truncara otro fichero del invitado. Ahora se escribe siempre en `/dev/.kindling`, un directorio de root en RAM, y `/run/kindling` es solo un alias. El directorio se comprueba sin seguir enlaces y el temporal se crea con `O_EXCL`.
+- **Un sello que no se podía comprobar se tomaba por incompleto.** Al reiniciar el daemon, un error de lectura llevaba a reanudar al invitado con el sello todavía puesto. Ahora solo un volcado incompleto permite reanudar, y el sello se retira antes.
+- **El almacén apartaba sitio para un diferencial que se clona dentro de él**, y podía negar un hueco que sí había.
+- **Faltaban los tests de regresión del listado de snapshots.** Se habían borrado por error en esta misma rama. Han vuelto todos.
+
 ### Lo que no funcionó o no se hizo
 
 - **Soltar del todo el candado del almacén.** Con las escrituras a la vez, sus fsync se estorban: el segundo freeze de node, con 4 máquinas, sube 25 ms [+20, +39]. Por eso van por turnos.
@@ -674,7 +713,9 @@ Una revisión independiente del diff encontró seis fallos. Cada arreglo lleva u
 - **Calentar el exec del invitado durante el resync**, lanzando `/bin/true` de la imagen. Le quita 1,2 ms al primer proceso de alpine y nada claro al de python. No entra: el agente ejecutaría un binario de la imagen sin que nadie lo pida.
 - **El resto del thaw.** De ~14 ms en el daemon, 3,0 son el jailer, 1,3 esperar su socket, 2,1 cargar y 4,4 el resync, casi todo fallos de página del invitado (el agente solo gasta 0,3). Mover el ajuste del globo a otro momento no gana nada: ese tiempo reaparece en el resync.
 - **La copia del binario de Firecracker en cada jaula** (3,6 MiB). Cuesta ~0,4 ms y un tmpfs no la mejora. Compartirlo daría a todas las jaulas el mismo fichero.
-- **El `run`.** El daemon tarda 9,7 ms: 4,7 de resync, 2,5 de carga, 1,0 del VMM y 0,8 de comprobaciones. El CLI pone otros 4,5.
+- **El `run`.** El daemon tarda entre 9,7 y 11,2 ms: 4,7-6,2 de resync, 2,5 de carga, 1,0 del VMM y 0,8 de comprobaciones. El CLI pone otros 4,5. El resync son fallos de página del invitado. Tener el VMM cargado de antemano ya existe: es la reserva de sandboxes.
+- **La RAM propia de node** (19 MiB). Lo que quedaba por devolver al host se sacó en las tandas de antes. Esta no encontró nada más.
+- **Retirar el sello antes de pedir turno**, para que el fsync no cuente dentro. Si el daemon muriera mientras la máquina hace cola, un invitado que no llegó a correr perdería su memoria.
 - **La transacción de netlink.** Son ~6 ms de CPU por ciclo, ya en segundo plano. No compensa reescribir el cortafuegos por eso.
 - **Fundir los huecos pequeños del diferencial.** De 265 trozos a 67, pero con el doble de datos en disco.
 - **Quitar del diferencial lo que quedó igual que en el dorado.** Son ~0,5 MiB en node, y hay que leer el dorado en todos esos sitios.
@@ -690,7 +731,7 @@ Una revisión independiente del diff encontró seis fallos. Cada arreglo lleva u
 
 ## Trampas encontradas
 
-- En el laboratorio, `/usr/local/lib/kindling/kling-unpack` es un stub de 19 bytes (`exec cat`). Rompe `kling image import` también al daemon de systemd («layer unpacks to …, config says diff_id …»). No se tocó porque es compartido. El daemon privado corre con `KLING_UNPACK=0`.
+- En el laboratorio, `/usr/local/lib/kindling/kling-unpack` es un stub de 19 bytes (`exec cat`). Rompe `kling image import` también al daemon de systemd («layer unpacks to …, config says diff_id …»). No se tocó porque es compartido. El daemon privado corre con `KLING_UNPACK=0`. También hace fallar 11 tests de `internal/oci`, que pasan con esa misma variable.
 - `govulncheck` empezó a fallar en todo el repo (también en `main`) por GO-2026-7052 en `net/http` de go1.27.4. Se arregla con go1.27.5 (#353).
 - En `main` también falla de vez en cuando `TestVonBenchConGatewayFalso` (`scripts/`), sin relación con esto.
 - `bench.py` choca con un dorado `b-tpl` que siga vivo con copias: `template rm -f` no lo quita. En el lab se renombró a `b-tplx`.

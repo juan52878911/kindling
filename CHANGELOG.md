@@ -80,7 +80,10 @@ Binaries for every release are on the [Releases](https://github.com/juan52878911
 - Memory the guest gave back is no longer stored in a frozen copy when its golden is empty there: a node copy frozen after half a minute idle takes 4.7 MiB on disk instead of 18.8, and freezes in 74 ms instead of 132.
 - `freeze` and `rm` answer once the VMM's memory is back on the host, and the rest of its teardown finishes in the background (`rm` 26 to 5 ms); a machine with volumes still waits for its VMM to die.
 - The store's overlay directory is mounted inside the VMM's own mount namespace (Linux 5.12+), so it no longer shows up in the host's mount table.
-- `/run/kindling` lives in the guest's RAM; `save` hashes while it syncs.
+- `/run/kindling` lives in the guest's RAM, as a link to a root-only directory; `save` hashes while it syncs.
+- Exec output written in small pieces is joined for up to 1 ms before it is sent: 8 MiB from `head` in alpine takes 164 ms instead of 900, and 2,000 lines 29 instead of 48. The first piece still goes out at once.
+- A background process's small writes share one piece in its output buffer: 1 MiB written byte by byte takes 1.2 MiB of guest memory instead of 60.
+- A thaw gives up its launch slot while a busy disk retires the dump's seal, so the others don't queue behind it (12 at once: the batch's p95 goes from about 500 to 210-280 ms; the median is the same).
 - Freeze and thaw use 12-16 ms less CPU per cycle, and `kling` runs its short commands on one thread (exec 4.1 to 3.9 ms).
 - Listing machines no longer waits, with the daemon's main lock held, for a cgroup write that ends a boot CPU boost.
 - Runs and thaws no longer wait while another machine's memory is written to the copy-on-write store (12 node thaws at once: p50 about 15 ms less).
