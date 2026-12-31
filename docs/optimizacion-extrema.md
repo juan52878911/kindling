@@ -529,7 +529,7 @@ El primer freeze es la medida que más baila: tiene dos modos, a unos 100 y a un
 
 La pérdida de 1,4 ms del primer proceso de alpine `-fresh`, apuntada en la primera versión de esta sección, era ruido de 5 muestras. Con 40 parejas son 0,1 ms.
 
-**Lo que empeora:** nada que se sostenga al repetir. El `run -from` de python da +1,4 ms en este banco y 0 en el anterior. El primer proceso cambia mucho de un snapshot a otro (alpine tras el thaw, de 7,2 a 11,7 ms según el dorado), así que se comparó con 4 dorados y 6 snapshots de imagen por lado: queda igual.
+**Lo que empeora:** de una en una, nada que se sostenga al repetir. Con 12 a la vez sí hay dos cosas, apuntadas más abajo. El `run -from` de python da +1,4 ms en este banco y 0 en el anterior. El primer proceso cambia mucho de un snapshot a otro (alpine tras el thaw, de 7,2 a 11,7 ms según el dorado), así que se comparó con 4 dorados y 6 snapshots de imagen por lado: queda igual.
 
 Al cerrar la tanda se repitió la comparación con `bae9432d`, 24 parejas por imagen. p50 en ms, y la mediana de las diferencias con su intervalo:
 
