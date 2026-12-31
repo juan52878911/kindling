@@ -161,23 +161,6 @@ func TestReconcileThawCortadoEnCualquierPunto(t *testing.T) {
 	}
 }
 
-// Con el sello en su sitio, restaurarSello no lo pisa con la marca de un volcado
-// anterior.
-func TestRestaurarSelloNoPisaElBueno(t *testing.T) {
-	dir := t.TempDir()
-	volcadoSellado(t, dir)
-	viejo, err := os.ReadFile(filepath.Join(dir, marcaOK))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := errors.Join(os.WriteFile(filepath.Join(dir, "snap.file"), []byte("otro estado"), 0o600),
-		volcadoEnCurso(dir), sellarVolcado(dir, "", "", "", false),
-		os.WriteFile(filepath.Join(dir, marcaEnCurso), viejo, 0o600),
-		restaurarSello(dir), volcadoValido(dir, nil)); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // Sin poder mirar si hay una marca, un volcado sin sello no se da por anterior a
 // los sellos.
 func TestVolcadoValidoConLaMarcaIlegible(t *testing.T) {

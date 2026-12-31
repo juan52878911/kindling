@@ -183,11 +183,11 @@ func selladoOEnDuda(dir string, congelada *time.Time) bool {
 // sello de antes, y vuelve a su sitio. Si la marca no lleva un sello (el
 // volcado era anterior a los sellos), se retira y queda como estaba. Un sello
 // se reconoce por su sha y no por "schema", que los de v0.8-v0.20 no llevan.
-//
-// Con el sello en su sitio no hay nada que deshacer: la marca que quede al lado
-// es de un volcado anterior (un corte entre publicarSello y borrarla).
 func restaurarSello(dir string) error {
 	ok, enCurso := filepath.Join(dir, marcaOK), filepath.Join(dir, marcaEnCurso)
+	// Con el sello en su sitio no hay nada que devolver: un corte al congelar
+	// (entre sellar y borrar la marca) deja además una marca con el sello
+	// ANTERIOR, que no puede pisar al bueno.
 	if _, err := os.Lstat(ok); !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
