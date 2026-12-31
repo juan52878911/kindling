@@ -330,3 +330,80 @@ func TestRecortarCmdDeLaLista(t *testing.T) {
 		t.Fatalf("omite los siguientes: %v", got)
 	}
 }
+
+// Las escrituras pequeñas comparten trozo, sin mezclar flujos ni perder bytes
+// ni desplazamientos, y quien ya leyó un trozo no ve cambiar lo suyo.
+func TestAnilloJuntaLasEscriturasPequeñas(t *testing.T) {
+	p := &proceso{changed: make(chan struct{}), ringCap: 100_000}
+	var todo []byte
+	pon := func(flujo string, b ...byte) { p.escribir(flujo, b); todo = append(todo, b...) }
+	for i := range 40_000 {
+		pon("stdout", byte(i))
+	}
+	leidos, off, _, _, _ := p.leer(39_990)
+	copia := append([]byte(nil), leidos[0].data...)
+	pon("stderr", 'e')
+	for i := range 80_000 {
+		pon("stdout", byte(i*7))
+	}
+	if len(p.ring) > 6 {
+		t.Errorf("%d trozos para %d bytes", len(p.ring), p.ringSize)
+	}
+	if off != 40_000 || !bytes.Equal(leidos[0].data, copia) {
+		t.Errorf("lo leído cambió: offset %d, %v", off, leidos[0].data)
+	}
+	chunks, next, dropped, _, _ := p.leer(0)
+	if next != int64(len(todo)) || dropped != int64(len(todo)-100_000) || p.ringSize != 100_000 {
+		t.Fatalf("next %d, dropped %d, guarda %d", next, dropped, p.ringSize)
+	}
+	pos := dropped
+	for _, c := range chunks {
+		if c.off != pos || len(c.data) > chunkSize || !bytes.Equal(c.data, todo[pos:pos+int64(len(c.data))]) {
+			t.Fatalf("trozo en %d (esperaba %d) de %d bytes: no coincide", c.off, pos, len(c.data))
+		}
+		if quiere := pos == 40_000; (c.stream == "stderr") != quiere {
+			t.Errorf("el trozo de %d es de %s", c.off, c.stream)
+		}
+		pos += int64(len(c.data))
+	}
+	if pos != next {
+		t.Errorf("los trozos llegan a %d de %d", pos, next)
+	}
+}
+
+// Quien sigue la salida la recibe entera mientras se escribe.
+func TestSeguirSalidaMientrasSeEscribe(t *testing.T) {
+	p := &proceso{changed: make(chan struct{}), ringCap: 1 << 20}
+	const n = 20_000
+	go func() {
+		for i := range n {
+			p.escribir("stdout", []byte{byte(i), byte(i >> 8)})
+		}
+		p.mu.Lock()
+		p.done = true
+		p.notificar()
+		p.mu.Unlock()
+	}()
+	rec := httptest.NewRecorder()
+	salidaProceso(rec, httptest.NewRequest("GET", "/x?follow=1", nil), p)
+	var junto []byte
+	dec := json.NewDecoder(rec.Body)
+	for dec.More() {
+		var ev api.ProcessEvent
+		if err := dec.Decode(&ev); err != nil {
+			t.Fatal(err)
+		}
+		junto = append(junto, ev.Data...)
+		if ev.Data != nil && ev.Offset != int64(len(junto)) {
+			t.Fatalf("offset %d con %d bytes recibidos", ev.Offset, len(junto))
+		}
+	}
+	if len(junto) != 2*n {
+		t.Fatalf("llegaron %d bytes de %d", len(junto), 2*n)
+	}
+	for i := range n {
+		if junto[2*i] != byte(i) || junto[2*i+1] != byte(i>>8) {
+			t.Fatalf("la escritura %d llegó cambiada", i)
+		}
+	}
+}
