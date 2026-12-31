@@ -40,6 +40,7 @@ type bancoEspera struct {
 	f        *knet.Fondo
 	lanzados string
 	vmm      string
+	api      http.HandlerFunc // si no es nil, contesta por el VMM
 }
 
 func nuevoBancoEspera(t *testing.T) *bancoEspera {
@@ -103,7 +104,11 @@ func (b *bancoEspera) servirAPI(t *testing.T, id string) {
 	go func() {
 		for {
 			if l, err := net.Listen("unix", sock); err == nil {
-				srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if b.api != nil {
+						b.api(w, r)
+						return
+					}
 					fmt.Fprint(w, "{}")
 				})}
 				go func() { <-fin; srv.Close() }()

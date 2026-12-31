@@ -1348,6 +1348,9 @@ con poco tráfico en un puerto publicado también cuenta como ociosa.
 
 En Linux con jailer, el daemon deja un VMM lanzado y vacío para la siguiente máquina (unos
 2 MiB; se cierra a los dos minutos sin uso). `KLING_SPARE_VMM=0` lo apaga.
+`KLING_THAW_SPARE=1` hace lo mismo con cada máquina congelada, hasta 16
+(`KLING_THAW_SPARE_MAX`): el thaw tarda unos 2 ms menos, a cambio de unos 2 MiB por cada una.
+Viene apagado.
 
 ```sh
 kling run -image toolchain -mem 512 -mem-max 2048 -name trabajo

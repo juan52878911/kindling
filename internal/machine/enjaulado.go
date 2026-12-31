@@ -235,3 +235,11 @@ func (m *Manager) uidJail() int {
 	}
 	return os.Geteuid()
 }
+
+// gidJail es el grupo con el que corre: el par de uidJail.
+func (m *Manager) gidJail() int {
+	if m.priv != nil && m.priv.Enabled {
+		return m.priv.GID
+	}
+	return os.Getegid()
+}

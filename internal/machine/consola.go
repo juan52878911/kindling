@@ -57,8 +57,13 @@ const consolaKeepBytes = 1 << 20
 // KLING_JAILER=0 el VMM ve el disco del host y puede dejar ahí un enlace a
 // cualquier fichero, que el daemon, como root, truncaba. unlink borra el
 // enlace, no su destino, y O_EXCL no abre nada que ya exista.
-func abrirConsola(dir string) (*os.File, error) {
-	ruta := filepath.Join(dir, "firecracker.log")
+func abrirConsola(dir string) (*os.File, error) { return abrirConsolaEn(dir, consolaVMM) }
+
+// consolaVMM es la consola de una máquina, en su directorio.
+const consolaVMM = "firecracker.log"
+
+func abrirConsolaEn(dir, nombre string) (*os.File, error) {
+	ruta := filepath.Join(dir, nombre)
 	for i := 0; ; i++ {
 		if err := os.Remove(ruta); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, err

@@ -16,3 +16,6 @@ var perforarRango func(f *os.File, off, n int64) error
 const lecturaAsincrona = false
 
 func pedirLectura(*os.File, int64, int64) {}
+
+// contarEnCache no existe en macOS: decide paginasEnCache.
+func contarEnCache(*os.File, int64, int64) (int64, bool) { return 0, false }

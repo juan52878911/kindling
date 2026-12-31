@@ -59,7 +59,7 @@ func estadisticasFrescas(ctx context.Context, c *fc.Client) (*fc.BalloonStats, f
 	}
 	volver := func() { ritmoGloboReposo(context.WithoutCancel(ctx), c) }
 	limite := time.Now().Add(plazoEstadisticasFrescas)
-	paso := pasoGloboMin / 2
+	paso := time.Millisecond
 	for {
 		s, err := c.BalloonStats(ctx)
 		if err == nil && informeNuevo(viejas, s) {
@@ -72,6 +72,7 @@ func estadisticasFrescas(ctx context.Context, c *fc.Client) (*fc.BalloonStats, f
 		case <-ctx.Done():
 			return viejas, volver, nil
 		case <-time.After(paso):
+			paso = min(2*paso, pasoGloboMin/2)
 		}
 	}
 }

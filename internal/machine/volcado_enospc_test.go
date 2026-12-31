@@ -124,12 +124,9 @@ func TestRestaurarSello(t *testing.T) {
 	}
 }
 
-// Un sello de v0.8-v0.20 no lleva "schema": sigue siendo un sello, y hay que
-// devolverlo y no borrarlo (con FrozenAt posterior a selloDesde, sin marcas el
-// volcado se da por incompleto y la máquina congelada se pierde).
-func TestRestaurarSelloSinSchema(t *testing.T) {
-	dir := t.TempDir()
-	volcadoSellado(t, dir)
+// quitarSchema deja el sello de dir como los de v0.8-v0.20.
+func quitarSchema(t testing.TB, dir string) {
+	t.Helper()
 	ok := filepath.Join(dir, marcaOK)
 	raw, err := os.ReadFile(ok)
 	if err != nil {
@@ -143,13 +140,21 @@ func TestRestaurarSelloSinSchema(t *testing.T) {
 		t.Fatal("el sello de hoy debería llevar schema")
 	}
 	delete(campos, "schema")
-	raw, err = json.Marshal(campos)
-	if err != nil {
+	if raw, err = json.Marshal(campos); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(ok, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// Un sello de v0.8-v0.20 no lleva "schema": sigue siendo un sello, y hay que
+// devolverlo y no borrarlo (con FrozenAt posterior a selloDesde, sin marcas el
+// volcado se da por incompleto y la máquina congelada se pierde).
+func TestRestaurarSelloSinSchema(t *testing.T) {
+	dir := t.TempDir()
+	volcadoSellado(t, dir)
+	quitarSchema(t, dir)
 	if err := retirarSello(dir); err != nil {
 		t.Fatal(err)
 	}

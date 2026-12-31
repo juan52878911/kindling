@@ -16,7 +16,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/juan52878911/kindling/internal/esquema"
 	"github.com/juan52878911/kindling/internal/fc"
 	knet "github.com/juan52878911/kindling/internal/net"
 	"github.com/juan52878911/kindling/pkg/api"
@@ -30,6 +29,7 @@ import (
 // vivas. Sin esto, kling afirmaría cosas falsas: máquinas "running" cuyo proceso
 // murió, o namespaces de máquinas que ya no existen.
 func (m *Manager) reconcile() {
+	m.aplicarRegistrosPendientes()
 	resync, limpieza := m.reconciliarEstado()
 	// Los desmontajes de red, sin m.mu y de 8 en 8: cada uno son procesos
 	// (ip netns del, ip link del) y con cientos de máquinas en serie bajo el
@@ -161,7 +161,8 @@ func (m *Manager) reconciliarEstado() (resyncPendientes []string, limpieza *limp
 			// readoptable lo reanudó, con el reloj y la entropía del volcado.
 			// Pasa por el resync que el thaw no llegó a hacer, en segundo
 			// plano y tras soltar m.mu (resyncTrasReconcile).
-			if mc.State == api.StateWarm || mc.State == api.StateFailed {
+			// Si aún hay que reanudarla, lo pide quien lo haga (reanudarPendiente).
+			if _, pendiente := m.reanudaciones[mc.ID]; !pendiente && (mc.State == api.StateWarm || mc.State == api.StateFailed) {
 				resyncPendientes = append(resyncPendientes, mc.ID)
 			}
 			// Está viva: se readopta y NO se toca nada suyo.
@@ -184,6 +185,7 @@ func (m *Manager) reconciliarEstado() (resyncPendientes []string, limpieza *limp
 			// cmd.Wait (ver esperarVMM). Nunca llama a nada en el acto, así
 			// que vale con m.mu tomado.
 			m.vigilarAdoptado(mc.ID, pid)
+			m.retirarVolcadoRAM(mc.ID, pid)
 			// Su netns y reglas sobrevivieron al daemon, pero el resolver dinámico
 			// del modo allowlist es una goroutine nuestra y murió con nosotros.
 			// Reanudarlo, o su DNS (DNATeado a un puerto sin nadie) se quedaría mudo.
@@ -267,8 +269,8 @@ func (m *Manager) reconciliarEstado() (resyncPendientes []string, limpieza *limp
 			// dejaba varada, con un thaw que siempre falla; es lo mismo que una
 			// running sin proceso, y va a stopped (o a failed, si su overlay
 			// desechable pudo quedar a medias). El volcado, que ya no carga
-			// nadie, se retira como en Stop; uno de un kling más nuevo no se
-			// toca (no está roto, este no lo sabe leer).
+			// nadie, se retira como en Stop; uno de un kling más nuevo, o que
+			// ahora mismo no se puede leer, no se toca (nadie dice que esté roto).
 			//
 			// Solo si el volcado ESTÁ y no vale (sello retirado, volcado a
 			// medias): una warm sin snap.file ni mem.file no es ese caso, y
@@ -277,7 +279,7 @@ func (m *Manager) reconciliarEstado() (resyncPendientes []string, limpieza *limp
 			hayVolcado := existe(filepath.Join(dir, "snap.file")) &&
 				(existe(filepath.Join(dir, "mem.file")) || existe(filepath.Join(dir, memComprimida)))
 			if mc.State == api.StateWarm && hayVolcado {
-				if err := volcadoValido(dir, mc.FrozenAt); err != nil && !esquema.EsMasNuevo(err) {
+				if err := volcadoValido(dir, mc.FrozenAt); errors.Is(err, errVolcadoIncompleto) {
 					ahora := time.Now()
 					if fallidaTrasCorte(mc, arranque, conArranque) {
 						log.Printf("reconcile: %s (%s) is warm without a usable memory dump and its disposable overlay may be incomplete: failed",
@@ -697,7 +699,8 @@ func (m *Manager) conPID(id string) bool {
 }
 
 // plazoEstadoVMM es lo que espera reconcile a que cada VMM diga su estado.
-// Uno que no contesta en esto se readopta como siempre: no se sabe más.
+// Uno que no contesta en esto se readopta como siempre: no se sabe más. Si estaba
+// a medio despertar, el vigilante le pregunta hasta que conteste (reanudarPendientes).
 const plazoEstadoVMM = 3 * time.Second
 
 // estadosVMM pregunta a cada VMM vivo en qué estado está su invitado (GET /:
@@ -826,24 +829,35 @@ func (m *Manager) readoptable(mc *api.Machine, pid int, estado string, previa pr
 				mc.Name, shortID(mc.ID), mc.State)
 			return true
 		}
-		// Running con la transición freezing: el planificador no le enruta
-		// nada mientras el vigilante reintenta (reanudarPendientes).
 		log.Printf("reconcile: %s (%s) is paused and resuming it failed (%v): the watcher will retry",
 			mc.Name, shortID(mc.ID), err)
-		if m.reanudaciones == nil {
-			m.reanudaciones = map[string]reanudacion{}
-		}
-		if m.transicion == nil {
-			m.transicion = map[string]string{}
-		}
-		m.reanudaciones[mc.ID] = reanudacion{pid: pid, desde: time.Now(),
-			causa: fmt.Sprintf("the daemon restarted with the machine paused, and resuming it failed: %v", err)}
-		m.transicion[mc.ID] = api.TransitionFreezing
+		m.reanudarLuegoLocked(mc, pid, fmt.Sprintf("the daemon restarted with the machine paused, and resuming it failed: %v", err))
+	case estado == "" && (mc.State == api.StateWarm || mc.State == api.StateFailed):
+		// Un thaw cortado con el VMM aún cargando: puede acabar en pausa, a la
+		// espera de un Resume que el daemon anterior ya no va a mandar.
+		log.Printf("reconcile: %s (%s): its VMM (pid %d) doesn't answer yet, in the middle of a thaw; resuming it when it does",
+			mc.Name, shortID(mc.ID), pid)
+		m.reanudarLuegoLocked(mc, pid, "the daemon restarted during its thaw")
 	case estado == "Running" && mc.State == api.StatePaused:
 		log.Printf("reconcile: %s (%s) is running although its state said paused", mc.Name, shortID(mc.ID))
 		mc.State = api.StateRunning
 	}
 	return true
+}
+
+// reanudarLuegoLocked deja mc para el vigilante (reanudarPendientes), que la
+// reanuda cuando pueda. Running con la transición freezing: el planificador no le
+// enruta nada mientras tanto. Con m.mu.
+func (m *Manager) reanudarLuegoLocked(mc *api.Machine, pid int, causa string) {
+	if m.reanudaciones == nil {
+		m.reanudaciones = map[string]reanudacion{}
+	}
+	if m.transicion == nil {
+		m.transicion = map[string]string{}
+	}
+	m.reanudaciones[mc.ID] = reanudacion{pid: pid, desde: time.Now(), causa: causa,
+		thaw: mc.State == api.StateWarm || mc.State == api.StateFailed}
+	m.transicion[mc.ID] = api.TransitionFreezing
 }
 
 // reintentoCommitSinRespuesta es lo que reconcile reintenta, en total, con un
@@ -957,7 +971,8 @@ const estadoNoArrancado = "Not started"
 // previaReadopcion es lo que readoptable necesita saber de un VMM en pausa
 // que figura despierto, mirado antes de tomar m.mu (prepararReadopcion).
 type previaReadopcion struct {
-	// sellado: su volcado sigue sellado y vale; no se reanuda.
+	// sellado: su volcado sigue sellado y vale, o no se pudo comprobar; no se
+	// reanuda.
 	sellado bool
 	// selloDevuelto: su VMM no llegó a arrancar (estadoNoArrancado) en un
 	// thaw y el sello que este retiró volvió a su sitio (restaurarSello).
@@ -1067,13 +1082,15 @@ func (m *Manager) prepararReadopcion(live map[string]int, estados map[string]str
 		go func() {
 			defer wg.Done()
 			var p previaReadopcion
-			if existe(filepath.Join(c.dir, marcaOK)) && volcadoValido(c.dir, c.congelada) == nil {
+			if selladoOEnDuda(c.dir, c.congelada) {
 				p.sellado = true
 			} else {
 				m.olvidarDiffBase(c.id)
-				ctx, cancel := context.WithTimeout(context.Background(), plazoEstadoVMM)
-				p.errReanudar = m.clienteReconcile(c.id, c.pid).Resume(ctx)
-				cancel()
+				if p.errReanudar = invalidarVolcado(c.dir); p.errReanudar == nil {
+					ctx, cancel := context.WithTimeout(context.Background(), plazoEstadoVMM)
+					p.errReanudar = m.clienteReconcile(c.id, c.pid).Resume(ctx)
+					cancel()
+				}
 				p.reanudado = true
 			}
 			mu.Lock()
@@ -1119,13 +1136,13 @@ func (m *Manager) hasSnapshot(id string) bool {
 	// No basta con que los ficheros existan: un volcado interrumpido también
 	// los deja. Ver volcado.go. Sin FrozenAt: aquí la máquina figura running o
 	// paused, y el de una pausa no dice cuándo se escribió el volcado.
-	if err := volcadoValido(m.dir(id), nil); err != nil {
-		if !errors.Is(err, errVolcadoIncompleto) || !strings.Contains(err.Error(), "missing") {
-			log.Printf("reconcile: %s: %v", shortID(id), err)
-		}
-		return false
+	//
+	// Uno que no se pudo mirar cuenta como que sí: Thaw lo comprueba otra vez.
+	err := volcadoValido(m.dir(id), nil)
+	if err != nil && (!errors.Is(err, errVolcadoIncompleto) || !strings.Contains(err.Error(), "missing")) {
+		log.Printf("reconcile: %s: %v", shortID(id), err)
 	}
-	return true
+	return !errors.Is(err, errVolcadoIncompleto)
 }
 
 // watch vigila periódicamente que lo que decimos que corre, corra de verdad.
@@ -1616,6 +1633,8 @@ func (m *Manager) Watch(ctx context.Context, every time.Duration) {
 	// a la primera vuelta del vigilante.
 	m.lanzarVigilante(ctx, func(context.Context) { m.ensureShares() })
 	m.lanzarVigilante(ctx, func(ctx context.Context) { m.watch(ctx, every) })
+	// Las que reconcile dejó por reanudar, sin esperar a la primera vuelta.
+	m.lanzarVigilante(ctx, func(context.Context) { m.reanudarPendientes() })
 	// Los dorados con la firma v1 pasan a la v2, una vez por host (firma.go).
 	m.lanzarVigilante(ctx, m.MigrarFirmas)
 	m.lanzarVigilante(ctx, m.vigilarAlmacen)

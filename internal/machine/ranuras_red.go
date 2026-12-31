@@ -63,6 +63,7 @@ func (m *Manager) fondoDeRed() *knet.Fondo {
 // cada parada del daemon dejaba hasta 16 netns kl-*.
 func (m *Manager) cerrarFondoRed() {
 	m.cerrarVMMEspera()
+	m.cerrarRepuestos()
 	if f := m.fondoActivo(); f != nil {
 		f.Cerrar()
 	}

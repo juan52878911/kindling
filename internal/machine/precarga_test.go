@@ -138,3 +138,27 @@ func TestPrecargarDespertarPideSusZonas(t *testing.T) {
 		t.Errorf("de un fichero que no está: %d", n)
 	}
 }
+
+// Un hueco que el invitado va a volver a pedir también se trae a la caché, y
+// nada fuera de los tramos pedidos.
+func TestPrecargarTramosTraeLosHuecos(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mem.full")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := f.Truncate(8 << 20); err != nil {
+		t.Fatal(err)
+	}
+	pedido := tramo{1 << 20, 2 << 20}
+	if n := precargarTramos(context.Background(), path, []tramo{pedido}); n != pedido.fin-pedido.ini {
+		t.Fatalf("leyó %d bytes de %d", n, pedido.fin-pedido.ini)
+	}
+	if vec := paginasEnCache(f, 0, 8<<20); vec != nil && len(faltanEnCache(f, pedido.ini, pedido.fin)) != 0 {
+		t.Error("el hueco pedido sigue sin estar en la caché")
+	}
+	if n := precargarTramos(context.Background(), path+".no", []tramo{pedido}); n != 0 {
+		t.Errorf("sin fichero leyó %d bytes", n)
+	}
+}

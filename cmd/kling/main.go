@@ -54,6 +54,12 @@ func main() {
 		os.Exit(codigoDeSalida(err))
 	}
 	cmd, args := resolveAlias(os.Args[1], os.Args[2:])
+	switch cmd {
+	case "exec", "freeze", "thaw", "pause", "resume", "rm", "ps":
+		// Solo hablan con el daemon. Con un hilo tardan menos: despertar a los
+		// demás en cada orden costaba más que lo que hacían.
+		runtime.GOMAXPROCS(1)
+	}
 
 	// `kling run -h`, `kling mcp add -h`: la misma ayuda que `kling help ...`,
 	// salvo en el proceso que la genera (plugin.FlagHelp).

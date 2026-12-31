@@ -1,11 +1,13 @@
 package machine
 
 import (
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -141,6 +143,82 @@ func TestReconcileSinPoderReanudarLaDejaPendiente(t *testing.T) {
 	m.mu.RUnlock()
 	if !pendiente || tr != api.TransitionFreezing {
 		t.Fatalf("pendiente %v, transición %q; quería pendiente y freezing", pendiente, tr)
+	}
+}
+
+// Un volcado sellado que no se puede comprobar (un EIO pasajero, un sello de un
+// kling más nuevo) no es uno que no vale: el invitado no se reanuda, y la máquina
+// queda congelada con su volcado.
+func TestReconcileNoReanudaConUnSelloQueNoPudoComprobar(t *testing.T) {
+	for caso, estropear := range map[string]func(ok string) error{
+		"error de lectura": func(ok string) error { return errors.Join(os.Remove(ok), os.Mkdir(ok, 0o700)) },
+		"kling más nuevo":  func(ok string) error { return os.WriteFile(ok, []byte(`{"schema":999}`), 0o600) },
+	} {
+		t.Run(caso, func(t *testing.T) {
+			m := newTestManager(t)
+			id := "a7a7000000000031"
+			falso, _ := vmmEnPausaTrasReinicio(t, m, id, api.StateRunning)
+			volcadoSellado(t, m.dir(id))
+			if err := estropear(filepath.Join(m.dir(id), marcaOK)); err != nil {
+				t.Fatal(err)
+			}
+			if err := volcadoValido(m.dir(id), nil); err == nil || errors.Is(err, errVolcadoIncompleto) {
+				t.Fatalf("el caso no es el que dice: %v", err)
+			}
+
+			m.reconcile()
+
+			if n := len(falso.llamadasA(http.MethodPatch, "/vm")); n != 0 {
+				t.Errorf("reanudó al invitado con su volcado sellado (%d PATCH /vm)", n)
+			}
+			if viva := vivaDe(t, m, id); viva.State != api.StateWarm {
+				t.Errorf("estado %s (%q), quería warm", viva.State, viva.LastErr)
+			}
+			if _, err := os.Lstat(filepath.Join(m.dir(id), marcaOK)); err != nil {
+				t.Error("perdió el sello")
+			}
+		})
+	}
+}
+
+// Cuando sí se reanuda, el sello ya no está: si luego muere el VMM, nadie carga
+// aquella memoria sobre un disco que siguió. Sin poder retirarlo no se reanuda, y
+// el vigilante lo reintenta con el mismo orden.
+func TestReanudarTrasReinicioRetiraAntesElSello(t *testing.T) {
+	m := newTestManager(t)
+	id := "a7a7000000000032"
+	falso, _ := vmmEnPausaTrasReinicio(t, m, id, api.StateRunning)
+	dir := m.dir(id)
+	volcadoSellado(t, dir)
+	// Sellado pero con otra memoria: no vale.
+	if err := os.WriteFile(filepath.Join(dir, "mem.file"), []byte("xyz"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	falso.enGancho(func(metodo, ruta string) {
+		if metodo == http.MethodPatch && ruta == "/vm" && existe(filepath.Join(dir, marcaOK)) {
+			t.Error("se reanuda con el sello aún puesto")
+		}
+	})
+	viejo := renombrarMarca
+	t.Cleanup(func() { renombrarMarca = viejo })
+	renombrarMarca = func(string, string) error { return syscall.EIO }
+
+	m.reconcile()
+	m.mu.Lock()
+	m.socket[id] = falso.Sock
+	m.mu.Unlock()
+	m.reanudarPendientes()
+
+	if n := len(falso.llamadasA(http.MethodPatch, "/vm")); n != 0 {
+		t.Fatalf("reanudó sin poder retirar el sello (%d PATCH /vm)", n)
+	}
+	renombrarMarca = viejo
+	m.reanudarPendientes()
+	if st := falso.verEstado(); st != "Running" {
+		t.Fatalf("el VMM sigue %s", st)
+	}
+	if m.hasSnapshot(id) {
+		t.Error("el volcado viejo sigue valiendo")
 	}
 }
 
@@ -361,13 +439,13 @@ func TestReconcileReanudaSinTenerElCandado(t *testing.T) {
 // pausa. reconcile la readopta y le manda el resync del thaw, que no llegó a
 // hacerse: si no, seguía con el reloj y la entropía del volcado.
 func TestReconcileThawCortadoPasaPorElResync(t *testing.T) {
-	for i, invitado := range []string{"Running", "Paused"} {
+	for i, invitado := range []string{"Running", "Paused", "mudo"} {
 		t.Run(invitado, func(t *testing.T) {
 			m := newTestManager(t)
 			id := "a7a700000000001" + string(rune('2'+i))
 			congeladaParaThaw(t, m, id, 64)
 			falso, _ := vmmEnPausaTrasReinicio(t, m, id, api.StateWarm)
-			falso.ponerEstado(invitado)
+			falso.ponerEstado(strings.TrimPrefix(invitado, "mudo"))
 			if err := retirarSello(m.dir(id)); err != nil {
 				t.Fatal(err)
 			}
@@ -379,6 +457,13 @@ func TestReconcileThawCortadoPasaPorElResync(t *testing.T) {
 			m.mu.Unlock()
 
 			m.reconcile()
+			if invitado == "mudo" { // acaba de cargar después
+				falso.ponerEstado("Paused")
+				m.mu.Lock()
+				m.socket[id] = falso.Sock
+				m.mu.Unlock()
+				m.reanudarPendientes()
+			}
 
 			if viva := vivaDe(t, m, id); viva.State != api.StateRunning || !readoptada(m, id) {
 				t.Fatalf("estado %s, readoptada %v; quería running readoptada", viva.State, readoptada(m, id))
