@@ -461,10 +461,12 @@ type Manager struct {
 	pruebasCPU *ganchosCPU
 
 	// impulsos es el impulso de CPU de arranque vigente de cada máquina
-	// (arranque_cpu.go), con su candado: bajo él se registra uno nuevo y se
-	// escribe el techo al deshacerlo. No toma m.mu dentro.
+	// (arranque_cpu.go), id → *impulsoCPU. Bajo impulsosMu se registra uno
+	// nuevo y se escribe el techo al deshacerlo; no toma m.mu dentro. Leerlo no
+	// pide candado: List y get lo hacen con m.mu, y esperar ahí a que alguien
+	// termine de escribir en el cgroup paraba el daemon entero.
 	impulsosMu sync.Mutex
-	impulsos   map[string]*impulsoCPU
+	impulsos   sync.Map
 
 	// vigiasListo numera las vigías de "listo" de cada máquina (listo.go):
 	// una nueva jubila a la anterior. Remove poda la entrada.
@@ -1610,15 +1612,17 @@ func (m *Manager) avisarVMMQueSiguen() {
 func (m *Manager) List() []*api.Machine {
 	m.mu.RLock()
 	out := make([]*api.Machine, 0, len(m.byID))
+	copias := make([]api.Machine, len(m.byID)) // de una vez, y no una a una
 	for _, mc := range m.byID {
 		// DiskBytes viene de la caché: recorrer el directorio de cada máquina
 		// aquí era un walk por máquina en CADA `kling ps`, y encima con el
 		// candado global cogido, así que contar bytes bloqueaba arranques y
 		// congelaciones. Lo refresca el vigilante cada pocos segundos.
-		c := *mc
+		c := &copias[len(out)]
+		*c = *mc
 		c.Transition = m.transicion[mc.ID]
 		c.CPUBoostPct = m.impulsoVigente(c.ID, c.State)
-		out = append(out, &c)
+		out = append(out, c)
 	}
 	m.mu.RUnlock()
 	// Fuera del candado: el estado de las carpetas vivas tiene el suyo.

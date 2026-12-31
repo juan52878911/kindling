@@ -172,10 +172,7 @@ func (m *Manager) nuevoImpulso(id string, pct, vcpus int, fijo bool) *impulsoCPU
 	}
 	if i.tope != pct {
 		m.impulsosMu.Lock()
-		if m.impulsos == nil {
-			m.impulsos = map[string]*impulsoCPU{}
-		}
-		m.impulsos[id] = i // jubila al de un arranque anterior
+		m.impulsos.Store(id, i) // jubila al de un arranque anterior
 		m.impulsosMu.Unlock()
 	}
 	return i
@@ -189,10 +186,8 @@ func (m *Manager) impulsoVigente(id string, estado api.State) int {
 	if estado != api.StateRunning {
 		return 0
 	}
-	m.impulsosMu.Lock()
-	defer m.impulsosMu.Unlock()
-	if i := m.impulsos[id]; i != nil {
-		return i.tope
+	if i, ok := m.impulsos.Load(id); ok {
+		return i.(*impulsoCPU).tope
 	}
 	return 0
 }
@@ -210,13 +205,16 @@ func (i *impulsoCPU) bajar(motivo string) {
 		// el mismo candado antes de escribir su techo, así que esta no puede
 		// pisarlo.
 		m.impulsosMu.Lock()
-		vigente := m.impulsos[i.id] == i
+		actual, _ := m.impulsos.Load(i.id)
+		vigente := actual == any(i)
 		if vigente {
-			delete(m.impulsos, i.id)
 			err := m.escribirCPUMax(m.dirCgroup(i.id), i.pct)
 			if err != nil && !os.IsNotExist(err) {
 				log.Printf("warning: %s: could not restore cpu.max after boot: %v", shortID(i.id), err)
 			}
+			// Después de escribir: quien lo mira sin candado no debe ver el
+			// impulso acabado con el techo de arranque aún puesto.
+			m.impulsos.Delete(i.id)
 		}
 		m.impulsosMu.Unlock()
 		if vigente && m.bus != nil {

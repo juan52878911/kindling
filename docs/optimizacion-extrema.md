@@ -559,6 +559,7 @@ El primer proceso de python daba ahí +2,1 ms [+1,3, +3,3], con un solo snapshot
 - **Los búferes de 1 MiB de las copias se reutilizan.** Junto con lo anterior, un ciclo de freeze y thaw gasta 12-16 ms menos de CPU.
 - **El almacén no se cierra mientras se escribe una memoria.** Cada freeze tenía su candado puesto durante un fsync, y los `run` y los thaw de las demás máquinas esperaban. Las escrituras siguen yendo de una en una, con su sitio apartado para que dos no cuenten con el mismo hueco libre.
 - **Los huecos se perforan antes de escribir el diferencial.** Buscar qué perforar en un fichero con páginas aún sin llevar a disco costaba 4-5 ms en una node.
+- **Un listado ya no espera a que se escriba `cpu.max`.** Al acabar un arranque, el daemon baja el techo de CPU de la máquina con un candado puesto, y `ps` lo pedía sin soltar el global: un cgroup lento paraba todo el daemon. De paso, `List` copia las máquinas de una vez: con 1000, de 147 a 106 µs y de 1003 a 4 reservas (Mac). Con 12 máquinas en el laboratorio no se nota.
 - **Las órdenes cortas de `kling` van con un solo hilo**, y las tablas de sumas se calculan solo si hacen falta. Un exec baja de 4,11 a 3,86 ms, y su CPU de 3,8 a 3,2.
 
 ### Con varias máquinas a la vez
@@ -665,6 +666,7 @@ Una revisión independiente del diff encontró seis fallos. Cada arreglo lleva u
 - **El fsync de la memoria del siguiente thaw.** Son unos 7 ms de CPU por freeze. Se queda: es lo que detecta un error de escritura.
 - **Ajustar el recolector de Go.** En el CLI no gana nada, y en el daemon cambiaría CPU por RAM.
 - **`encoding/gob` en el arranque del CLI** (0,2 ms). Lo necesita el estado guardado de las carpetas compartidas, y quitarlo impediría leer máquinas ya congeladas.
+- **Aflojar el candado de `touchTTL`**, que cada exec toma para reiniciar el plazo de la máquina. Encabeza la espera por candados del código propio, pero son 4,7 µs de un exec de 5,6 ms (12 máquinas, 2.000 execs por segundo y un listado cada 2 ms). No compensa tocar un plazo que decide cuándo se borra una máquina.
 - **Más CPU del daemon.** Un `run` y su `rm` le cuestan 17 ms, muy repartidos: ninguna pieza pasa de 3 ms.
 - **Páginas de 2 MiB en el dorado.** El primer proceso de node tarda lo mismo (76-78 ms) con ellas y sin ellas, con y sin seguimiento de páginas sucias.
 - **Exec por debajo de 4 ms.** De 4,06 ms, 2,0 se van en llegar al `main` de `kling`, 0,35 en preparar, 1,35 en la petición y 0,3 en salir. Un binario mínimo de Go con cliente HTTP ya cuesta 1,8. De lo que inicializa `kling`, unos 0,7 ms solo se quitan separando el cliente y el daemon en dos binarios.
