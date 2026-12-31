@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -29,36 +30,81 @@ func (f falloDeMarca) String() string {
 	return fmt.Sprintf("%s %v hecho=%v veces=%d", f.op, f.err, f.hecho, f.alguna)
 }
 
-// poner instala el fallo y devuelve cómo quitarlo.
-func (f falloDeMarca) poner() func() {
+// fallosDeMarcas reparte los fallos por directorio de máquina: las operaciones de
+// las marcas son variables del paquete, y así los casos pueden ir en paralelo.
+type fallosDeMarcas struct {
+	mu        sync.Mutex
+	en        map[string]*falloPuesto
+	asentados map[string]bool // directorios sincronizados sin error
+}
+
+type falloPuesto struct {
+	falloDeMarca
+	veces int
+}
+
+func instalarFallos(t *testing.T) *fallosDeMarcas {
 	r, e, l, s := renombrarMarca, escribirMarca, leerMarca, sincronizarDir
-	veces := 0
-	toca := func() bool { veces++; return f.alguna == 0 || veces <= f.alguna }
-	con := func(hacer func() error) error {
-		if !toca() {
-			return hacer()
-		}
-		if f.hecho {
-			if err := hacer(); err != nil {
-				return err
-			}
-		}
-		return f.err
+	t.Cleanup(func() { renombrarMarca, escribirMarca, leerMarca, sincronizarDir = r, e, l, s })
+	fs := &fallosDeMarcas{en: map[string]*falloPuesto{}, asentados: map[string]bool{}}
+	renombrarMarca = func(de, a string) error {
+		return fs.con("rename", filepath.Dir(a), func() error { return r(de, a) })
 	}
-	switch f.op {
-	case "rename":
-		renombrarMarca = func(de, a string) error { return con(func() error { return r(de, a) }) }
-	case "escribir":
-		escribirMarca = func(p string, b []byte, m os.FileMode) error { return con(func() error { return e(p, b, m) }) }
-	case "leer":
-		leerMarca = func(p string) (b []byte, err error) {
-			err = con(func() (err error) { b, err = l(p); return err })
-			return b, err
-		}
-	case "sincronizar":
-		sincronizarDir = func(d string) error { return con(func() error { return s(d) }) }
+	escribirMarca = func(p string, b []byte, m os.FileMode) error {
+		return fs.con("escribir", filepath.Dir(p), func() error { return e(p, b, m) })
 	}
-	return func() { renombrarMarca, escribirMarca, leerMarca, sincronizarDir = r, e, l, s }
+	leerMarca = func(p string) (b []byte, err error) {
+		err = fs.con("leer", filepath.Dir(p), func() (err error) { b, err = l(p); return err })
+		return b, err
+	}
+	sincronizarDir = func(d string) error {
+		err := fs.con("sincronizar", d, func() error { return s(d) })
+		if err == nil {
+			fs.mu.Lock()
+			fs.asentados[d] = true
+			fs.mu.Unlock()
+		}
+		return err
+	}
+	return fs
+}
+
+func (fs *fallosDeMarcas) con(op, dir string, hacer func() error) error {
+	fs.mu.Lock()
+	f := fs.en[dir]
+	toca := f != nil && f.op == op
+	if toca {
+		f.veces++
+		toca = f.alguna == 0 || f.veces <= f.alguna
+	}
+	fs.mu.Unlock()
+	if !toca {
+		return hacer()
+	}
+	if f.hecho {
+		if err := hacer(); err != nil {
+			return err
+		}
+	}
+	return f.err
+}
+
+// poner hace fallar f en dir y devuelve cómo quitarlo.
+func (fs *fallosDeMarcas) poner(dir string, f falloDeMarca) func() {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	fs.en[dir] = &falloPuesto{falloDeMarca: f}
+	return func() {
+		fs.mu.Lock()
+		defer fs.mu.Unlock()
+		delete(fs.en, dir)
+	}
+}
+
+func (fs *fallosDeMarcas) asentado(dir string) bool {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	return fs.asentados[dir]
 }
 
 // Un corte en cualquier punto de un thaw, con el VMM vivo o muerto y con cada
@@ -92,6 +138,7 @@ func TestReconcileThawCortadoEnCualquierPunto(t *testing.T) {
 		}
 	}
 	intacto := func(*testing.T, string) {}
+	marcas := instalarFallos(t)
 	fallos := []falloDeMarca{{}}
 	for _, err := range []error{syscall.EIO, syscall.ENOSPC, syscall.EMFILE} {
 		for _, op := range []string{"rename", "escribir", "leer", "sincronizar"} {
@@ -138,21 +185,15 @@ func TestReconcileThawCortadoEnCualquierPunto(t *testing.T) {
 	} {
 		for _, vive := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/vmm vivo=%v", c.nombre, vive), func(t *testing.T) {
+				t.Parallel()
 				for _, f := range fallos {
 					m := newTestManager(t)
 					id := "c0c0c0c0c0c0c0c1"
 					dir := m.dir(id)
 					falso, _ := vmmEnPausaTrasReinicio(t, m, id, c.estado)
 					falso.ponerEstado(c.vmm)
-					asentado := !c.sinAsentar
-					viejo := sincronizarDir
-					sincronizarDir = func(d string) error {
-						err := viejo(d)
-						asentado = asentado || err == nil
-						return err
-					}
 					falso.enGancho(func(metodo, ruta string) {
-						if metodo == http.MethodPatch && ruta == "/vm" && !asentado {
+						if metodo == http.MethodPatch && ruta == "/vm" && c.sinAsentar && !marcas.asentado(dir) {
 							t.Errorf("%s: se reanuda con el sello retirado solo en memoria", f)
 						}
 					})
@@ -177,7 +218,7 @@ func TestReconcileThawCortadoEnCualquierPunto(t *testing.T) {
 						antes()
 						quitar := func() {}
 						if n == 0 {
-							quitar = f.poner()
+							quitar = marcas.poner(dir, f)
 						}
 						m.reconcile()
 						if n == 0 && c.luego != "" {
@@ -206,7 +247,6 @@ func TestReconcileThawCortadoEnCualquierPunto(t *testing.T) {
 					if err := volcadoValido(dir, nil); vivaDe(t, m, id).State == api.StateWarm && err != nil {
 						t.Fatalf("%s: quedó congelada sin un volcado que valga: %v", f, err)
 					}
-					sincronizarDir = viejo
 				}
 			})
 		}
@@ -303,7 +343,7 @@ func TestReconcileAsientaElSelloRetirado(t *testing.T) {
 	if err := os.Rename(filepath.Join(dir, marcaOK), filepath.Join(dir, marcaEnCurso)); err != nil {
 		t.Fatal(err)
 	}
-	quitar := falloDeMarca{op: "sincronizar", err: syscall.EIO}.poner()
+	quitar := instalarFallos(t).poner(dir, falloDeMarca{op: "sincronizar", err: syscall.EIO})
 	m.reconcile()
 	m.mu.Lock()
 	m.socket[id] = falso.Sock
