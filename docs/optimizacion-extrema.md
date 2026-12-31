@@ -557,6 +557,40 @@ Se enciende con `KLING_FREEZE_LOG=1` en el entorno del daemon. El estado, el dif
 - Un kling anterior no conoce `volcado.reg`. Si se vuelve a él justo tras un corte, da la máquina por parada: conserva el disco y pierde la memoria.
 - 40 muertes del daemon en freezes diferenciales, 7 de ellas después de contestar: ninguna perdió datos. `90-e2e.sh` da 90 de 90 con él encendido.
 
+### Apagado: un VMM de repuesto para el thaw
+
+Se enciende con `KLING_THAW_SPARE=1` en el entorno del daemon. Unos 100 ms después de cada freeze se lanza el Firecracker que usará el siguiente thaw de esa máquina, encerrado y vacío.
+
+| ms, p50 (p95), apagado → encendido | alpine | node | python |
+|---|---|---|---|
+| thaw | 18,2 (21,2) → 16,2 (19,0) | 19,2 (59,1) → 17,6 (70,8) | 17,2 (26,1) → 15,3 (17,6) |
+| diferencia entre parejas, IC 95 % | −2,4 [−3,2, −1,7] | −0,9 [−2,0, +0,4] | −2,2 [−2,7, −1,5] |
+| primer proceso tras el thaw | 8,5 (10,3) → 8,3 (10,0) | 49,8 (56,7) → 48,8 (53,0) | 30,8 (34,8) → 30,1 (33,7) |
+| freeze repetido | 44,0 (57,2) → 45,2 (60,0) | 64,5 (170,8) → 67,5 (177,1) | 60,2 (67,1) → 58,1 (69,5) |
+| freeze y thaw seguidos | 77,9 (89,9) → 76,6 (85,0) | 84,6 (459,0) → 82,7 (206,1) | 75,1 (86,7) → 77,1 (84,1) |
+| `rm` de una congelada | 5,3 (6,1) → 7,6 (8,7) | 5,4 (6,4) → 7,6 (8,5) | 5,2 (6,1) → 7,6 (9,2) |
+| CPU de un ciclo de freeze y thaw | 89,2 → 91,6 | 166,7 → 164,8 | 123,3 → 125,8 |
+
+64 parejas por imagen. Cada uno de los dos almacenes llevó la opción encendida la mitad de las veces, para que la diferencia entre ellos se cancele.
+
+**La estimación de la primera versión de esta sección no se cumple.** Decía 5,5 ms menos de thaw por 3 MiB y 25 ms de CPU. Son unos 2 ms en alpine y python, y en node el intervalo incluye el cero. El coste también es menor:
+
+- **RAM:** 1,9 MiB de PSS por máquina congelada. De ellos 0,2 son anónimos; casi todo lo demás es el binario, que el kernel puede soltar. Al matar 16 repuestos volvieron 0,3 MiB por cada uno.
+- **CPU:** de 5 a 10 ms más por freeze si no llega ningún thaw (dos medidas con 16 máquinas). Si llega, el lanzamiento se ahorra en el thaw y el ciclo sale igual.
+- **Disco:** 3,5 MiB por máquina, la copia del binario en su jaula.
+- **`rm`:** 2,3 ms más, los de matar el repuesto.
+
+Gana menos de lo previsto porque el thaw espera a otra cosa. Retirar el sello del volcado lleva un fsync de 4-5 ms en este disco, y antes quedaba tapado por el arranque del VMM. Con repuesto, la carga se hace en pausa mientras tanto, y el invitado no corre hasta que el sello está retirado en disco.
+
+- **Apagado no cuesta nada.** Contra el binario anterior, con otras 64 parejas por imagen, todos los intervalos incluyen el cero: thaw +0,1, 0,0 y 0,0 ms; CPU por ciclo +0,5, −1,5 y +1,2 ms. No hay ningún proceso de más.
+- **Es un VMM como los demás:** mismo jailer, uid, cgroup con sus límites, red y capacidades. Firecracker pone el filtro seccomp de su hilo principal al cargar la VM. Hasta entonces el repuesto solo tiene el del hilo de la API, como cualquier VMM que arranca, pero espera así minutos en vez de milisegundos. En ese tiempo no hay invitado, y solo el daemon le habla. Tras el thaw tiene los mismos filtros que cualquier máquina.
+- **No tiene nada de la máquina hasta el thaw.** En su jaula solo están el binario y los dispositivos. El volcado, los discos y el almacén entran cuando se usa. Sirve a la máquina de su red y a ninguna otra.
+- **Si falta, ha muerto o no encaja, el thaw lanza uno nuevo.** Uno colgado se descarta a los 0,2 s.
+- **Hay un tope de 16** (`KLING_THAW_SPARE_MAX`). Al llegar a él se retira el más antiguo, si lleva más de un minuto esperando. Las congeladas sin repuesto despiertan como siempre.
+- **Un thaw en los primeros 100 ms tras el freeze no lo encuentra** y tarda lo de siempre.
+- **75 muertes del daemon** con el repuesto a medio lanzar, en espera o en pleno thaw: la memoria y el disco volvieron iguales por sha256 y no quedó ningún proceso suelto. Al cerrar el daemon se retiran todos.
+- `90-e2e.sh` da 90 de 90 con él encendido y apagado. El determinismo, 11 de 11 con él encendido, sin el apartado de SSH.
+
 ### Garantías
 
 - **Ningún dato depende de menos fsync.** El que se ahorra es el del tmpfs, que no es un disco. Los definitivos se sincronizan todos antes de que el sello tenga nombre, y si uno falla no hay sello y la máquina se reanuda.
@@ -580,7 +614,7 @@ Se enciende con `KLING_FREEZE_LOG=1` en el entorno del daemon. El estado, el dif
 
 ### Lo siguiente
 
-1. **Un VMM de repuesto para el thaw.** Quitaría ~5,5 ms de 14, a cambio de ~3 MiB y ~25 ms de CPU por cada freeze al que no siga un thaw pronto. Es una decisión de reparto.
+1. **Encender o no el VMM de repuesto del thaw.** Son unos 2 ms por ~2 MiB de cada congelada. Compensa donde haya pocas máquinas que se despiertan a menudo.
 2. **Encender o no el freeze en una escritura.** Compensa si casi nunca se despierta una máquina justo después de congelarla.
 3. **Separar cliente y daemon en dos binarios**, por los 0,7 ms de cada orden.
 4. **Los freezes grandes y los de `-fresh`** (100-300 ms). Vuelcan decenas de MiB y manda el disco.

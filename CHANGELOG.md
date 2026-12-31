@@ -8,6 +8,7 @@ Binaries for every release are on the [Releases](https://github.com/juan52878911
 
 ### Added
 
+- Off by default: `KLING_THAW_SPARE=1` on the daemon keeps an empty, jailed VMM ready for each frozen machine (Linux with the jailer; at most `KLING_THAW_SPARE_MAX`, 16). About 2 ms less per thaw for alpine and python, nothing clear for node; it costs about 2 MiB of RAM and 3.5 MiB of disk per frozen machine, and 2 ms more to remove one.
 - Experimental, off by default: `KLING_FREEZE_LOG=1` on the daemon makes a small freeze durable with a single file write (37 to 22 ms for alpine), at the cost of a slower thaw when it comes right after.
 - Round 9 (load and models):
   - Commit of a golden in one pass over the memory, with a per-phase breakdown (`timings`) in the response; the model layer is read in one burst ahead of the guest.

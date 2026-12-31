@@ -1275,6 +1275,9 @@ published port counts as idle too.
 
 On Linux with the jailer, the daemon keeps one empty VMM ready for the next machine (about
 2 MiB; closed after two minutes without use). `KLING_SPARE_VMM=0` turns it off.
+`KLING_THAW_SPARE=1` does the same for each frozen machine, up to 16
+(`KLING_THAW_SPARE_MAX`): a thaw takes about 2 ms less, for about 2 MiB each. It is off by
+default.
 
 ```sh
 kling run -image toolchain -mem 512 -mem-max 2048 -name job

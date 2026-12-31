@@ -238,7 +238,11 @@ func (m *Manager) vmmEsperaNoVale(id string, n *knet.Net, v *vmmEspera) string {
 			return "its directory in the copy-on-write store changed"
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	plazo := time.Second
+	if v.deThaw {
+		plazo = plazoPing // quien espera es el thaw
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), plazo)
 	defer cancel()
 	if err := fc.New(v.sock).Ping(ctx); err != nil {
 		return "its API does not answer: " + err.Error()
