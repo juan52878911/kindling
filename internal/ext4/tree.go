@@ -22,6 +22,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"path"
 	"sort"
 	"strings"
@@ -349,6 +350,25 @@ type extentReader struct {
 	size int64
 }
 
+// tramo dice dónde está el bloque lógico blk (0: en un hueco) y cuántos
+// bloques, con él, van seguidos: de una lectura y no de una por bloque. De dos
+// extents que se pisen (una imagen corrupta) manda el primero de la lista.
+func (x *extentReader) tramo(blk uint64) (phys, seguidos uint64) {
+	fin := uint64(math.MaxUint64)
+	for _, r := range x.e.runs {
+		if blk >= r.logical && blk < r.logical+r.n {
+			if r.phys != 0 {
+				phys = r.phys + (blk - r.logical)
+			}
+			return phys, min(fin, r.logical+r.n) - blk
+		}
+		if r.logical > blk && r.n > 0 {
+			fin = min(fin, r.logical)
+		}
+	}
+	return 0, fin - blk
+}
+
 func (x *extentReader) ReadAt(p []byte, off int64) (int, error) {
 	if off >= x.size {
 		return 0, io.EOF
@@ -357,36 +377,25 @@ func (x *extentReader) ReadAt(p []byte, off int64) (int, error) {
 		p = p[:x.size-off]
 	}
 	n := 0
-	for i := 0; n < len(p); i++ {
-		// El contexto se mira en cada llamada y cada 256 bloques dentro de
-		// una grande: lo que cuesta de verdad es el número de bloques.
-		if x.e.ctx != nil && i%256 == 0 {
+	for n < len(p) {
+		if x.e.ctx != nil {
 			if err := x.e.ctx.Err(); err != nil {
 				return n, err
 			}
 		}
 		pos := off + int64(n)
-		blk := uint64(pos / blockSize)
 		in := pos % blockSize
-		want := int(blockSize - in)
-		if want > len(p)-n {
-			want = len(p) - n
-		}
-		phys := uint64(0)
-		for _, r := range x.e.runs {
-			if blk >= r.logical && blk < r.logical+r.n {
-				if r.phys != 0 {
-					phys = r.phys + (blk - r.logical)
-				}
-				break
-			}
+		phys, seguidos := x.tramo(uint64(pos / blockSize))
+		q := p[n:]
+		if hay := (len(q) + int(in) + blockSize - 1) / blockSize; seguidos < uint64(hay) {
+			q = q[:int64(seguidos)*blockSize-in]
 		}
 		if phys == 0 {
-			clear(p[n : n+want])
-		} else if _, err := x.e.r.ReadAt(p[n:n+want], int64(phys)*blockSize+in); err != nil {
+			clear(q)
+		} else if _, err := x.e.r.ReadAt(q, int64(phys)*blockSize+in); err != nil {
 			return n, err
 		}
-		n += want
+		n += len(q)
 	}
 	if n < len(p) {
 		return n, io.EOF

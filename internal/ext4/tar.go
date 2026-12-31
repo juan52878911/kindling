@@ -64,6 +64,11 @@ func (root *Node) AddTar(r io.Reader, o TarOptions) error {
 		name string
 	}
 	added := map[hijo]bool{}
+	if s, ok := r.(io.ReadSeeker); ok {
+		if _, err := s.Seek(0, io.SeekCurrent); err == nil {
+			r = &lectorSaltos{s: s, br: bufio.NewReaderSize(s, 64<<10)}
+		}
+	}
 	tr := tar.NewReader(r)
 	entries, maxEntries := o.Entries, o.MaxEntries
 	if entries == nil {
@@ -72,6 +77,11 @@ func (root *Node) AddTar(r io.Reader, o TarOptions) error {
 	if maxEntries <= 0 {
 		maxEntries = defaultMaxEntries
 	}
+	// El directorio de la entrada anterior: las de un mismo directorio suelen ir
+	// seguidas. Solo si se llega a él sin pasar por enlaces: así nada de lo
+	// que se cuelgue de él cambia a dónde lleva su ruta.
+	var ultimo *Node
+	ultimoDir := ""
 	for idx := 0; ; idx++ {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -91,7 +101,7 @@ func (root *Node) AddTar(r io.Reader, o TarOptions) error {
 			}
 			continue
 		}
-		for _, c := range strings.Split(name[1:], "/") {
+		for c := range strings.SplitSeq(name[1:], "/") {
 			if c == ".." {
 				return fmt.Errorf("tar entry %q escapes the root", h.Name)
 			}
@@ -102,6 +112,7 @@ func (root *Node) AddTar(r io.Reader, o TarOptions) error {
 			// El directorio se resuelve siguiendo enlaces, como al meter
 			// ficheros (MkdirAll): bin/.wh.x con bin -> usr/bin borra
 			// usr/bin/x. Dentro de base: un enlace no lleva fuera.
+			ultimoDir = ""
 			d, _ := base.Resolve(dir)
 			if d == nil || !d.IsDir() {
 				continue
@@ -122,9 +133,15 @@ func (root *Node) AddTar(r io.Reader, o TarOptions) error {
 		if err := CheckName(file); err != nil {
 			return fmt.Errorf("tar entry %q: %w", h.Name, err)
 		}
-		parent, err := base.MkdirAll(dir, 0o755, 0, 0, o.Time)
-		if err != nil {
-			return fmt.Errorf("%s: %w", full, err)
+		parent := ultimo
+		if dir != ultimoDir {
+			if parent, err = base.MkdirAll(dir, 0o755, 0, 0, o.Time); err != nil {
+				return fmt.Errorf("%s: %w", full, err)
+			}
+			ultimoDir = ""
+			if base.Lookup(dir) == parent {
+				ultimo, ultimoDir = parent, dir
+			}
 		}
 		added[hijo{parent, file}] = true
 		if o.OnEntry != nil {
@@ -194,6 +211,44 @@ func (root *Node) AddTar(r io.Reader, o TarOptions) error {
 		setMeta(n, h)
 		parent.SetChild(file, n)
 	}
+}
+
+// lectorSaltos es un bufio.Reader que conserva el Seek de lo que lee: AddTar
+// salta los datos con él. Sin búfer, cada fichero eran una lectura de la
+// cabecera y dos Seek, aunque los datos fueran unos cientos de bytes.
+type lectorSaltos struct {
+	s   io.ReadSeeker
+	br  *bufio.Reader
+	pos int64 // desde donde estaba s al empezar
+}
+
+func (l *lectorSaltos) Read(p []byte) (int, error) {
+	n, err := l.br.Read(p)
+	l.pos += int64(n)
+	return n, err
+}
+
+// Seek solo avanza desde donde está, que es lo que usa archive/tar.
+func (l *lectorSaltos) Seek(off int64, whence int) (int64, error) {
+	if whence != io.SeekCurrent || off < 0 {
+		return 0, errors.ErrUnsupported
+	}
+	if hay := int64(l.br.Buffered()); off <= hay+int64(l.br.Size()) {
+		// Un salto corto sale más barato leyendo. Aquí un io.EOF es un tar
+		// cortado: tal cual, AddTar lo tomaría por el final.
+		if _, err := l.br.Discard(int(off)); err == io.EOF {
+			return 0, io.ErrUnexpectedEOF
+		} else if err != nil {
+			return 0, err
+		}
+	} else {
+		if _, err := l.s.Seek(off-hay, io.SeekCurrent); err != nil {
+			return 0, err
+		}
+		l.br.Reset(l.s)
+	}
+	l.pos += off
+	return l.pos, nil
 }
 
 // drenar lee r hasta el final después del fin del tar: archive/tar para en
