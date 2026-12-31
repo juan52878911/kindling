@@ -174,7 +174,9 @@ func escribirTramos(ctx context.Context, in *os.File, dstPath string, ts []tramo
 		}
 	}
 	clonar := true
-	buf := make([]byte, 1<<20)
+	b := bufsTrozo.Get().(*bufTrozo)
+	defer bufsTrozo.Put(b)
+	buf := b[:]
 	for _, t := range ts {
 		if err := escribirTramo(ctx, in, out, t.ini, min(t.fin, tam), &clonar, buf); err != nil {
 			return err

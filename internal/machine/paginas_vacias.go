@@ -27,7 +27,9 @@ func separarVacias(ctx context.Context, in, base *os.File, ts []tramo) (datos, v
 	if err != nil {
 		return nil, nil, err
 	}
-	buf := make([]byte, 1<<20)
+	b := bufsTrozo.Get().(*bufTrozo)
+	defer bufsTrozo.Put(b)
+	buf := b[:]
 	for _, t := range ts {
 		for off := t.ini; off < t.fin; {
 			ini, fin, err := siguientesDatosEstricto(base, off, t.fin)

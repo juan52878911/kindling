@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"slices"
+	"sync"
 	"sync/atomic"
 )
 
@@ -34,6 +35,13 @@ func precargar(ctx context.Context, path string) int64 {
 	return precargarComo(ctx, path, path)
 }
 
+// bufTrozo es por dónde pasan los volcados al copiarlos o leerlos por delante.
+// Se reutilizan: un freeze pedía cuatro, y esos 4 MiB eran una vuelta entera del
+// recolector de basura cada vez.
+type bufTrozo [precargaTrozo]byte
+
+var bufsTrozo = sync.Pool{New: func() any { return new(bufTrozo) }}
+
 // precargarComo trae a la caché los tramos de path que en mapa son datos.
 func precargarComo(ctx context.Context, path, mapa string) int64 {
 	g, err := os.Open(mapa)
@@ -51,7 +59,9 @@ func precargarComo(ctx context.Context, path, mapa string) int64 {
 		return 0
 	}
 	size := fi.Size()
-	buf := make([]byte, precargaTrozo)
+	b := bufsTrozo.Get().(*bufTrozo)
+	defer bufsTrozo.Put(b)
+	buf := b[:]
 	var leidos int64
 	for off := int64(0); off < size; {
 		data, err := g.Seek(off, seekData)
@@ -113,6 +123,16 @@ func leerFaltan(ctx context.Context, f *os.File, t tramo, buf []byte) (leidos in
 func faltanEnCache(f *os.File, ini, fin int64) (faltan []tramo) {
 	pag := int64(os.Getpagesize())
 	ini -= ini % pag
+	if ini >= fin {
+		return nil
+	}
+	// Casi siempre está todo o no hay nada, y saberlo es mucho más barato que
+	// preguntar página a página.
+	if n, ok := contarEnCache(f, ini, fin); ok && n == (fin-ini+pag-1)/pag {
+		return nil
+	} else if ok && n == 0 {
+		return []tramo{{ini, fin}}
+	}
 	vec := paginasEnCache(f, ini, fin)
 	if vec == nil {
 		return []tramo{{ini, fin}}

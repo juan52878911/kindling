@@ -83,7 +83,9 @@ func descomprimirDespertar(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
-	buf := make([]byte, 1<<20)
+	b := bufsTrozo.Get().(*bufTrozo)
+	defer bufsTrozo.Put(b)
+	buf := b[:]
 	for _, z := range zonasDespertar {
 		off, hasta := z.limites(fi.Size())
 		for off < hasta {

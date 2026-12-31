@@ -133,7 +133,9 @@ func escribirRegistro(ctx context.Context, dir string, h cabeceraRegistro, snap,
 	if _, err := io.Copy(w, io.NewSectionReader(snap, 0, h.Snap)); err != nil {
 		return err
 	}
-	buf := make([]byte, 1<<20)
+	b := bufsTrozo.Get().(*bufTrozo)
+	defer bufsTrozo.Put(b)
+	buf := b[:]
 	for _, t := range h.Datos {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -376,7 +378,9 @@ func escribirDesde(ctx context.Context, r io.Reader, ruta string, tam int64, dat
 			return err
 		}
 	}
-	buf := make([]byte, 1<<20)
+	b := bufsTrozo.Get().(*bufTrozo)
+	defer bufsTrozo.Put(b)
+	buf := b[:]
 	for _, t := range datos {
 		for off := t.ini; off < t.fin; {
 			if err := ctx.Err(); err != nil {
