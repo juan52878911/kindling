@@ -176,8 +176,9 @@ func salidaSegura(lookup LookupFunc) *http.Transport {
 		MaxIdleConns:      16,
 		// Por defecto caben 2 en reposo por host: con varias peticiones a la
 		// vez al mismo proveedor por HTTP/1.1, el resto se cerraba al acabar
-		// y la siguiente pagaba otro handshake TLS.
-		MaxIdleConnsPerHost:   8,
+		// y la siguiente pagaba otro handshake TLS. Lo normal es un solo
+		// proveedor: que pueda usar todas las de MaxIdleConns.
+		MaxIdleConnsPerHost:   16,
 		IdleConnTimeout:       60 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: HeaderTimeout,

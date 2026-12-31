@@ -528,7 +528,7 @@ func (p *Proxy) nuevaSalidaUpstream(c Credential) (*salidaUpstream, error) {
 			return p.dialUp(ctx, up)
 		},
 		MaxIdleConns:          16,
-		MaxIdleConnsPerHost:   8,
+		MaxIdleConnsPerHost:   16,
 		IdleConnTimeout:       60 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: HeaderTimeout,

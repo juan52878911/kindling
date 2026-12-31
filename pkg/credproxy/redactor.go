@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 )
 
@@ -161,6 +162,7 @@ type redactor struct {
 	w     io.Writer
 	pares []par
 	tail  []byte
+	junta []byte // tail y el trozo siguiente juntos; se reutiliza
 }
 
 // par es una sustitución old→new. marca, si no es nil, se llama cuando old
@@ -255,7 +257,8 @@ func (r *redactor) Write(p []byte) (int, error) {
 	// aunque no apareciera (bytes.ReplaceAll copia siempre).
 	buf := p
 	if len(r.tail) > 0 {
-		buf = append(r.tail, p...)
+		r.junta = append(append(r.junta[:0], r.tail...), p...)
+		buf = r.junta
 	}
 	for _, pr := range r.pares {
 		if !bytes.Contains(buf, pr.old) {
@@ -276,13 +279,19 @@ func (r *redactor) Write(p []byte) (int, error) {
 			f.Flush()
 		}
 	}
-	r.tail = append([]byte(nil), buf[cut:]...)
+	r.tail = append(r.tail[:0], buf[cut:]...)
 	return len(p), nil
 }
 
+// bufsLectura son los búferes de ReadFrom. Lo que quede en uno de otra
+// respuesta no sale: solo se escribe lo que se acaba de leer.
+var bufsLectura = sync.Pool{New: func() any { return new([32 << 10]byte) }}
+
 func (r *redactor) ReadFrom(src io.Reader) (int64, error) {
 	var n int64
-	b := make([]byte, 32<<10)
+	buf := bufsLectura.Get().(*[32 << 10]byte)
+	defer bufsLectura.Put(buf)
+	b := buf[:]
 	for {
 		k, err := src.Read(b)
 		if k > 0 {
