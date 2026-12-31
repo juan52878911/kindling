@@ -74,6 +74,7 @@ Binaries for every release are on the [Releases](https://github.com/juan52878911
 
 ### Changed
 
+- MCP and sandbox gateways do less work per request: proxied responses reuse their copy buffers, the sandbox ingress reads one sandbox instead of listing the host, counting a tenant's quota no longer lists every machine, and connections to linked MCP servers and sandbox ports are kept open under concurrency.
 - Freeze and thaw are faster on Linux (docs/optimizacion-extrema.md):
   - Thawing a copy of a golden is about 2.4× faster (63 → 26 ms on the lab). With the CoW store, freeze now prebuilds the memory the next thaw loads (#349).
   - Freeze punches the zero pages of a dump in the daemon instead of running `fallocate --dig-holes` (146 → 78 ms), and refuses a dump that is a symlink or has a second hard link (#350).
@@ -156,6 +157,8 @@ Binaries for every release are on the [Releases](https://github.com/juan52878911
 
 ### Fixed
 
+- MCP gateway: under sustained load the per-request liveness probe used up the host's ephemeral ports and a healthy instance was taken for dead; linked services no longer vanish when the daemon fails to list them; data race in the multi-host router when one conversation calls two services at once.
+- kling-sandbox gateway: with auditing or OTLP on, request bodies over 256 KiB lost one byte.
 - `kling mcp health` and `kling-mcp heal` only check that a golden without an MCP service starts, instead of marking it unhealthy every run, and their probe VM is removed when its TTL runs out instead of frozen with a full copy of the disk.
 - the MCP gateway pool owner is a stored id (`-pool-owner` sets it), so changing `-listen` no longer orphans pool machines.
 - kling-sandbox gateway: jS code contexts clear a finished run's timers and end on a failure outside any run.
