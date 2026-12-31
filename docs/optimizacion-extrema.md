@@ -531,18 +531,30 @@ La pérdida de 1,4 ms del primer proceso de alpine `-fresh`, apuntada en la prim
 
 **Lo que empeora:** nada que se sostenga al repetir, ni de una en una ni con 12 a la vez. El `run -from` de python da +1,4 ms en este banco y 0 en el anterior. El primer proceso cambia mucho de un snapshot a otro (alpine tras el thaw, de 7,2 a 11,7 ms según el dorado), así que se comparó con 4 dorados y 6 snapshots de imagen por lado: queda igual.
 
-Al cerrar la tanda se repitió la comparación con `bae9432d`, 24 parejas por imagen. p50 en ms, y la mediana de las diferencias con su intervalo:
+Al cerrar la tanda se repitió todo con el código final, ya unido a los demás cambios de la 1.0, contra `bae9432d`: 48 parejas por imagen, cambiando de lado a la mitad. p50 en ms, y la mediana de las diferencias con su intervalo:
 
 | `run -image` | alpine | node | python |
 |---|---|---|---|
-| freeze, 1.º | 95,4 → 52,3, −39 [−52, −36] | 134 → 94,4, −46 [−51, −36] | 123 → 81,6, −35 [−48, −30] |
-| freeze, 2.º | 101 → 40,5, −61 [−66, −57] | 120 → 59,2, −60 [−63, −57] | 119 → 60,0, −57 [−68, −52] |
-| freeze y thaw seguidos | 121 → 72,0, −47 [−52, −43] | 128 → 77,5, −47 [−55, −42] | 130 → 76,7, −54 [−59, −48] |
-| thaw | 21,5 → 19,1, −2,6 [−3,1, −1,1] | 21,6 → 18,4, −2,1 [−3,6, −1,6] | 20,2 → 17,3, −2,5 [−3,2, −1,9] |
-| primer proceso tras el thaw | 8,2 → 8,8, +0,4 [−0,4, +1,7] | 53,8 → 50,9, −1,2 [−5,3, +3,0] | 27,4 → 27,6, +0,2 [−0,2, +0,5] |
-| CPU de un ciclo | 102 → 76,8, −26 [−29, −24] | 175 → 153, −23 [−31, −20] | 134 → 111, −22 [−24, −17] |
+| run | 16,4 → 15,5, −1,3 [−2,1, −0,4] | 16,2 → 16,2, −0,2 [−0,7, +0,7] | 17,4 → 15,9, −0,8 [−1,5, 0,0] |
+| primer exec | 8,2 → 7,9, +0,4 [−0,3, +0,7] | 85,0 → 85,6, +0,1 [−3,9, +2,0] | 67,7 → 67,9, +0,5 [−1,3, +2,5] |
+| exec siguiente (`true`) | 4,1 → 3,9, −0,2 [−0,3, 0,0] | 4,8 → 4,7, −0,1 [−0,2, +0,2] | 4,3 → 4,1, −0,1 [−0,3, 0,0] |
+| freeze, 1.º | 96,2 → 55,9, −40 [−45, −38] | 139 → 102, −39 [−43, −34] | 120 → 78,7, −38 [−44, −32] |
+| freeze, 2.º | 101 → 38,8, −62 [−63, −61] | 119 → 57,8, −60 [−65, −59] | 113 → 58,8, −54 [−57, −52] |
+| freeze tras 33 s quieta | 90,5 → 51,1, −39 [−41, −36] | 109 → 65,1, −44 [−47, −39] | 99,2 → 59,9, −40 [−43, −37] |
+| freeze y thaw seguidos | 121 → 69,1, −52 [−54, −48] | 126 → 75,6, −49 [−55, −45] | 129 → 74,2, −54 [−58, −51] |
+| thaw | 21,3 → 18,4, −2,8 [−3,5, −2,0] | 20,0 → 17,4, −1,8 [−2,5, −1,3] | 19,4 → 17,1, −2,4 [−2,9, −1,7] |
+| primer proceso tras el thaw | 8,9 → 8,1, −1,1 [−1,5, −0,7] | 49,7 → 49,7, −0,2 [−0,8, +1,1] | 27,9 → 29,1, +1,2 [+0,7, +1,9] |
+| rm en marcha | 25,2 → 4,4, −21 [−22, −19] | 27,2 → 7,8, −20 [−22, −19] | 25,5 → 5,7, −20 [−21, −18] |
+| CPU de un ciclo | 103 → 73,2, −30 [−31, −29] | 166 → 144, −22 [−24, −20] | 130 → 108, −22 [−22, −20] |
+| **MiB** | | | |
+| RAM propia en marcha | 3,6 → 3,4 | 5,4 → 5,2 | 4,6 → 4,5 |
+| disco, congelada tras 33 s quieta | 3,3 → 2,6 | 12,3 → 4,5 | 8,1 → 3,8 |
 
-El primer proceso de python daba ahí +2,1 ms [+1,3, +3,3], con un solo snapshot por lado y mitad. La cifra de la tabla es de 8 snapshots nuevos por versión, 12 ciclos cada uno. El exec de después tarda 0,3 ms más en alpine [+0,1, +1,8] y en python [0,0, +0,6]. El p95 del thaw de node (27,7 → 46,0) y el de su segundo freeze (137 → 151) salen peores, dentro de lo que baila ese disco.
+La RAM y el disco salen más bajos que en la primera tabla en las dos versiones, porque aquí cada máquina ejecuta un solo programa corto.
+
+El primer proceso depende del snapshot de la imagen, que baila unos 3 ms de uno a otro. El primer exec de node daba +3,0 ms [+1,3, +5,9] con un snapshot por lado y mitad. La cifra de la tabla es de 14 snapshots nuevos por versión, con 6 máquinas cada uno. El +1,2 de python tras el thaw es de la misma clase: con 8 snapshots por versión dio +0,2 [−0,2, +0,5].
+
+El p95 del thaw suelto sale peor en node (45,9 → 60,9) y en python (24,3 → 43,3). Los lentos caen en las mismas vueltas en las dos versiones, recién importadas las imágenes, y lo que se espera es el fsync que retira el sello. Con el disco ocupado a propósito y 100 vueltas por imagen, los p50 y los p95 son iguales: 34,0 → 34,4 (62,9 → 62,5) en node y 33,5 → 33,7 (65,9 → 64,6) en alpine. Es decir, con el disco saturado un thaw suelto no gana nada.
 
 ### Lo que entró
 
@@ -568,27 +580,30 @@ El primer proceso de python daba ahí +2,1 ms [+1,3, +3,3], con un solo snapshot
 
 | 12 a la vez | alpine | node |
 |---|---|---|
-| run | 173 → 153 [−40, −6] | 204 → 206 [−39, +30] |
-| exec tras el run | 19,5 → 19,7 [−2,1, +2,7] | 207 → 162 [−65, +3] |
-| freeze, 1.º | 495 → 225 [−306, −222] | 933 → 538 [−563, −250] |
-| thaw | 106 → 70,6 [−41, −26] | 298 → 241 [−155, +74] |
-| primer proceso tras el thaw | 29,4 → 28,0 [−3,5, +5,6] | 182 → 181 [−14, +8,6] |
-| freeze, 2.º | 474 → 152 [−385, −293] | 868 → 317 [−624, −341] |
-| thaw, 2.º | 84,7 → 65,6 [−38, −11] | 205 → 67,5 [−220, −21] |
-| primer proceso tras el 2.º thaw | 21,7 → 22,7 [−1,9, +1,8] | 178 → 187 [−8,2, +20] |
-| rm | 50,1 → 17,8 [−34, −28] | 61,6 → 29,5 [−40, −24] |
-| CPU por máquina, dos ciclos | 231 → 186 [−53, −39] | 465 → 427 [−52, −35] |
+| run | 172 → 155 [−39, +4] | 214 → 213 [−34, +15] |
+| exec tras el run | 20,7 → 20,2 [−3,2, +3,3] | 175 → 174 [−46, +26] |
+| freeze, 1.º | 458 → 213 [−273, −236] | 1081 → 618 [−625, −376] |
+| thaw | 104 → 69,9 [−41, −25] | 171 → 90,4 [−184, −47] |
+| primer proceso tras el thaw | 28,5 → 27,4 [−4,5, +2,1] | 190 → 185 [−22, +0,7] |
+| freeze, 2.º | 444 → 145 [−322, −269] | 850 → 323 [−581, −383] |
+| thaw, 2.º | 80,7 → 62,3 [−21, −14] | 193 → 75,6 [−222, −30] |
+| primer proceso tras el 2.º thaw | 22,7 → 23,3 [−1,2, +1,6] | 182 → 177 [−20, +4,7] |
+| rm | 46,6 → 19,4 [−31, −25] | 56,5 → 29,8 [−33, −21] |
+| CPU por máquina, dos ciclos | 227 → 184 [−48, −40] | 469 → 427 [−55, −29] |
 
 La versión anterior de esta sección, con 8 vueltas, decía que el primer exec de node tras el `run` empeoraba 38 ms y el primer proceso de alpine 5. No se repite: en 20 vueltas nuevas el exec sale en +1,9 ms [−28, +18], con un segundo de pausa en +0,4 [−11, +6], y en la tabla de arriba, mejor. Era ruido.
 
-**La cola del thaw.** En una de cada cuatro tandas, cada carga pasaba de 4 a unos 90 ms. La memoria ya estaba en caché. Lo que tardaba era el fsync que retira el sello del volcado: con el disco ocupado, el thaw lo esperaba con uno de los dos turnos de arranque cogido y los demás hacían cola detrás. Ahora, si el fsync pasa de 15 ms, el thaw cede el turno y lo vuelve a pedir para cargar. El invitado sigue sin correr hasta que el sello está retirado en disco. 28 tandas por imagen, con el mismo agente en los dos lados:
+**La cola del thaw.** En una de cada cuatro tandas, cada carga pasaba de 4 a unos 90 ms. La memoria ya estaba en caché. Lo que tardaba era el fsync que retira el sello del volcado: con el disco ocupado, el thaw lo esperaba con uno de los dos turnos de arranque cogido y los demás hacían cola detrás. Ahora, si el sello aún no está retirado cuando el VMM está listo, el thaw carga en pausa, suelta el turno y espera al disco después. El invitado sigue sin correr hasta que el sello está retirado en disco. 28 tandas por imagen, con el mismo código salvo eso:
 
 | tanda de 12, ms: p50 (p95) | alpine | node |
 |---|---|---|
-| thaw | 103 (518) → 104 (213) | 135 (510) → 126 (278) |
-| thaw, 2.º | 93,9 (497) → 93,8 (209) | 104 (541) → 105 (224) |
+| thaw | 101 (453) → 103 (167) | 127 (547) → 123 (202) |
+| thaw, 2.º | 92,7 (381) → 94,0 (176) | 112 (621) → 132 (179) |
+| freeze, 2.º | 173 (253) → 179 (913) | 413 (659) → 424 (640) |
 
-La mediana no cambia: un fsync normal tarda menos de esos 15 ms y conserva su turno.
+En la mediana, las diferencias entre parejas del thaw incluyen el cero. En la misma pasada, el segundo freeze de la tanda de alpine sale 12 ms peor [+4, +28] y el p95 lo pone un par de tandas lentas. En node no se repite [−59, +53], y el freeze no pasa por el código que cambió.
+
+Una primera versión cedía el turno y lo volvía a pedir para cargar. Se quitó: el sello pasaba retirado todo el tiempo de la cola, y un corte en ese rato perdía la memoria.
 
 Lo que cambia cada mejora, en parejas alternadas y con su intervalo del 95 %:
 
@@ -698,6 +713,18 @@ Una segunda revisión encontró cuatro más. Los cuatro se confirmaron y están 
 - **El almacén apartaba sitio para un diferencial que se clona dentro de él**, y podía negar un hueco que sí había.
 - **Faltaban los tests de regresión del listado de snapshots.** Se habían borrado por error en esta misma rama. Han vuelto todos.
 
+La tercera encontró cinco, casi todos en lo que pasa si un thaw se corta. Dos ya estaban en `main`:
+
+- **Un sello de las versiones 0.8 a 0.20 se borraba** en vez de devolverse si el VMM no llegaba a cargar, porque no lleva número de esquema.
+- **Si el sello se retiraba y su fsync fallaba, no se devolvía.**
+- **Si el daemon y el VMM morían con el sello retirado, se perdía la memoria** aunque el invitado no hubiera corrido. Ahora el thaw deja una marca en `/run/kindling/thaws` antes de retirar el sello y la quita justo antes de que el invitado pueda correr. Si al reiniciar el daemon la marca sigue ahí, el sello vuelve. Vale solo para el mismo arranque del host y el mismo sello. Tras un corte de luz con el sello ya retirado en disco, el volcado sigue sin valer, como antes. En macOS, y en un daemon sin root, no hay marca y todo queda como estaba.
+- **Sin descriptores libres, una máquina en pausa sin sello contaba como sellada** y perdía su RAM al reiniciar el daemon.
+- **Un temporal a medias de un agente anterior dejaba `/run/kindling` sin el fichero de la generación.**
+
+De paso, si quien pidió el thaw se va cuando el invitado ya puede correr, el thaw termina. Antes se cortaba la carga y la memoria del freeze se perdía. Si se va antes, el sello vuelve.
+
+Se probó matando a la vez el daemon y todos los VMM con 12 thaws en marcha y el disco ocupado. En 28 cortes, 43 de esas máquinas murieron antes de que su invitado corriera: todas siguieron congeladas y despertaron con su RAM y su disco iguales por sha256. Las que ya habían recibido la orden de correr, unas 2 o 3 por corte, quedan paradas con su disco, como siempre.
+
 ### Lo que no funcionó o no se hizo
 
 - **Soltar del todo el candado del almacén.** Con las escrituras a la vez, sus fsync se estorban: el segundo freeze de node, con 4 máquinas, sube 25 ms [+20, +39]. Por eso van por turnos.
@@ -710,6 +737,16 @@ Una segunda revisión encontró cuatro más. Los cuatro se confirmaron y están 
 - **Páginas de 2 MiB en el dorado.** El primer proceso de node tarda lo mismo (76-78 ms) con ellas y sin ellas, con y sin seguimiento de páginas sucias.
 - **Exec por debajo de 4 ms.** De 4,06 ms, 2,0 se van en llegar al `main` de `kling`, 0,35 en preparar, 1,35 en la petición y 0,3 en salir. Un binario mínimo de Go con cliente HTTP ya cuesta 1,8. De lo que inicializa `kling`, unos 0,7 ms solo se quitan separando el cliente y el daemon en dos binarios.
 - **El primer proceso de node (~50-75 ms).** Son ~4.300 fallos en el host y ~10.000 de lectura en las tablas de la VM, sobre páginas que ya están en caché. Haría falta `KVM_PRE_FAULT_MEMORY` dentro del VMM, y Firecracker no la usa. `process_madvise` no admite `POPULATE` desde fuera.
+- **Traer de una vez las páginas del primer proceso.** Un programa dentro del invitado toca justo después del thaw las páginas de fichero que ese proceso va a usar (9.253 en node, 1.265 en python), y luego se lanza el proceso. Son fallos de página de la VM sobre memoria que el host ya tiene, y cuestan lo mismo en tanda que sueltos. p50 de 16 ciclos:
+
+  | ms | node | python |
+  |---|---|---|
+  | primer proceso | 52,4 | 35,0 |
+  | el mismo con las páginas ya tocadas | 34,2 | 24,6 |
+  | tocarlas | 21,9 | 8,8 |
+  | el segundo proceso, el suelo | 31,1 | 19,4 |
+
+  En node se pierden 4 ms y en python se ganan menos de 2, sin contar el coste de lanzar ese programa. Hacerlo en segundo plano ayudaría a quien tarde en llegar, a cambio de 9-22 ms de CPU en cada thaw, y habría que adivinar qué proceso viene. Tocar todo lo que el invitado tiene en caché es peor: 45 ms en node.
 - **Calentar el exec del invitado durante el resync**, lanzando `/bin/true` de la imagen. Le quita 1,2 ms al primer proceso de alpine y nada claro al de python. No entra: el agente ejecutaría un binario de la imagen sin que nadie lo pida.
 - **El resto del thaw.** De ~14 ms en el daemon, 3,0 son el jailer, 1,3 esperar su socket, 2,1 cargar y 4,4 el resync, casi todo fallos de página del invitado (el agente solo gasta 0,3). Mover el ajuste del globo a otro momento no gana nada: ese tiempo reaparece en el resync.
 - **La copia del binario de Firecracker en cada jaula** (3,6 MiB). Cuesta ~0,4 ms y un tmpfs no la mejora. Compartirlo daría a todas las jaulas el mismo fichero.
