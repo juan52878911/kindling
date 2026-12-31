@@ -14,7 +14,10 @@ const dirVolcadoRAM = ""
 
 type volcadoRAM struct{}
 
-func (m *Manager) abrirVolcadoRAM(*api.Machine) *volcadoRAM { return nil }
+func (m *Manager) abrirVolcadoRAM(*api.Machine) *volcadoRAM {
+	_ = &m.ramVolcados // el campo de Manager solo se usa en Linux
+	return nil
+}
 
 func (*volcadoRAM) recuperar(context.Context, int, int, string, string, string, string) ([]tramo, error) {
 	return nil, errors.New("not on macOS")

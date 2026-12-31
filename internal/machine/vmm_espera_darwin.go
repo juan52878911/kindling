@@ -20,6 +20,5 @@ func topeRepuestos() int                       { return 0 }
 func (m *Manager) repuestoLuego(string)        {}
 func (m *Manager) esRepuesto(string, int) bool { return false }
 func (m *Manager) descartarRepuesto(string)    {}
-func (m *Manager) cerrarRepuestos()            {}
 
 func (m *Manager) barrerJails() {}
