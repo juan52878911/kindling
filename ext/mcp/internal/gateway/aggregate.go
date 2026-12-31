@@ -90,7 +90,9 @@ type aggSession struct {
 	id string
 	// tenant es el nombre del tenant que abrió la conversación: solo él puede
 	// usarla o cerrarla con su id.
-	tenant   string
+	tenant string
+	// services se lee con serviciosDe donde la sesión pueda ser la sombra de un
+	// router: esa crece durante la conversación (ver routerAgg.subSession).
 	services []string
 	mode     mode
 	// Sesiones abiertas contra los servicios de detrás: se reutilizan para que
@@ -109,6 +111,12 @@ type aggSession struct {
 	// lastQuery es la última búsqueda de find_tools: sirve para atribuir el
 	// acierto a la herramienta que acabe usándose.
 	lastQuery string
+}
+
+func (a *aggregator) serviciosDe(s *aggSession) []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return s.services
 }
 
 func newAggregator(gw *Gateway, ephemeral bool) *aggregator {
@@ -562,7 +570,7 @@ func (a *aggregator) lookup(ctx context.Context, s *aggSession, name string) (*T
 	if !ok {
 		return nil, &rpcFault{-32602, "use the qualified name service.tool, not " + name}
 	}
-	if !contains(s.services, service) {
+	if !contains(a.serviciosDe(s), service) {
 		return nil, &rpcFault{-32602, "service not available: " + service}
 	}
 	tools, err := a.cat.toolsOf(ctx, service)
@@ -1100,7 +1108,7 @@ func claveAislada(aggSID, service string) string { return "agg/" + aggSID + "/" 
 // soltarAisladas destruye las microVMs que la conversación s tenía en servicios
 // aislados. Las que no existan no cuestan nada: ReleaseIsolated no las encuentra.
 func (a *aggregator) soltarAisladas(ctx context.Context, s *aggSession) {
-	for _, svc := range s.services {
+	for _, svc := range a.serviciosDe(s) {
 		a.gw.ReleaseIsolated(ctx, claveAislada(s.id, svc))
 	}
 }

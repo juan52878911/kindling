@@ -860,6 +860,8 @@ func (ra *routerAgg) subSession(s *routerSession, h *RouterHost, service string)
 		}
 		s.perHost[h.Name] = sub
 	}
+	h.GW.agg.mu.Lock()
+	defer h.GW.agg.mu.Unlock()
 	if !contains(sub.services, service) {
 		sub.services = append(sub.services, service)
 	}
