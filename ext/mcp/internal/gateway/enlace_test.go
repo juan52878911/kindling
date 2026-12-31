@@ -28,6 +28,12 @@ func TestEnlacesSobrevivenAUnFalloDelDaemon(t *testing.T) {
 	if gw.linkFor(context.Background(), "ext") == nil {
 		t.Fatal("con el daemon caído, el servicio enlazado desapareció")
 	}
+	gw.linkMu.Lock()
+	gw.linkAt = time.Now().Add(-maxEnlacesViejos - time.Second)
+	gw.linkMu.Unlock()
+	if gw.linkFor(context.Background(), "ext") != nil {
+		t.Fatal("la lista vieja se sigue usando pasado el tope")
+	}
 }
 
 // Las conexiones al servidor enlazado se reutilizan con varios clientes a la

@@ -1087,6 +1087,10 @@ func newSessionID() string {
 	return hex.EncodeToString(b)
 }
 
+// maxEnlacesViejos es cuánto se usa la última lista de enlaces si el daemon no
+// contesta.
+const maxEnlacesViejos = 5 * time.Minute
+
 // links devuelve los servidores externos registrados, cacheados brevemente: el
 // agregador los consulta en cada resolución de servicio.
 func (g *Gateway) links(ctx context.Context) []*mcp.Link { return g.linksCon(ctx, false) }
@@ -1109,9 +1113,13 @@ func (g *Gateway) linksCon(ctx context.Context, forzar bool) []*mcp.Link {
 	g.linkMu.Lock()
 	defer g.linkMu.Unlock()
 	if err != nil {
-		// Se sigue con la última lista: con nil, un fallo suelto del daemon
-		// hacía desaparecer los servicios enlazados, que no dependen de él.
-		return g.linkCache
+		// Se sigue un rato con la última lista: con nil, un fallo suelto del
+		// daemon hacía desaparecer los servicios enlazados, que no dependen de
+		// él. Con tope, para no servir sin fin un enlace que ya se borró.
+		if time.Since(g.linkAt) < maxEnlacesViejos {
+			return g.linkCache
+		}
+		return nil
 	}
 	g.linkCache, g.linkAt = ls, time.Now()
 	return ls
