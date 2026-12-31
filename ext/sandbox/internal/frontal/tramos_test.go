@@ -90,3 +90,15 @@ func TestMetricasTramosDeCreacion(t *testing.T) {
 		}
 	}
 }
+
+// Contar la cuota en un host sin grafos no lista además todas sus máquinas.
+func TestCuotaSinGrafosNoListaMaquinas(t *testing.T) {
+	f := nuevoFalso(t)
+	srv, _ := montar(t, map[string]*falso{"a": f}, Tenant{Nombre: "alice", Token: tokenAlice, MaxSandboxes: 5})
+	crea(t, srv, tokenAlice, CrearPeticion{Image: "base"})
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.maquinasLlamadas != 0 {
+		t.Fatalf("%d listados de máquinas para una creación, quería 0", f.maquinasLlamadas)
+	}
+}

@@ -913,13 +913,19 @@ func (s *Servidor) reservarN(ctx context.Context, t *Tenant, plantilla string, m
 	// sano cuya lista falló ahora (un plazo vencido) sí cuenta: tomarlo por
 	// caído subestimaba lo usado.
 	cuenta := t.MaxSandboxes > 0 || (t.MaxPorPlantilla > 0 && plantilla != "")
-	vivos, errs := s.sandboxesDe(ctx, t)
 	var grafos []Grafo
+	var errsG []error
+	var wg sync.WaitGroup
 	if cuenta || t.MaxMemTotalMiB > 0 {
-		var errsG []error
-		grafos, errsG = s.grafosDe(ctx, t)
-		errs = append(errs, errsG...)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			grafos, errsG = s.grafosDe(ctx, t)
+		}()
 	}
+	vivos, errs := s.sandboxesDe(ctx, t)
+	wg.Wait()
+	errs = append(errs, errsG...)
 	if len(errs) > 0 && (cuenta || !s.todosCaidos(ctx, errs)) {
 		return &errCuotaSinContar{errors.Join(errs...)}
 	}

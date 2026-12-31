@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -93,6 +94,11 @@ func instancias(ctx context.Context, h *hosts.Host) ([]plantilla.Instancia, erro
 	gs, err := h.Cliente.Graphs(ctx)
 	if err != nil {
 		return nil, err
+	}
+	// Sin grafos del pool, las máquinas no hacen falta: se listan todas las
+	// del host, y contar la cuota pasa por aquí en cada creación.
+	if !slices.ContainsFunc(gs, func(g *api.Graph) bool { return strings.HasPrefix(g.Name, plantilla.PrefijoGrafo) }) {
+		return nil, nil
 	}
 	ms, err := h.Cliente.List(ctx)
 	if err != nil {
