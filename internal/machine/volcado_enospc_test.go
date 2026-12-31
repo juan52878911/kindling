@@ -2,10 +2,12 @@ package machine
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // volcadoSellado deja en dir un volcado completo y sellado.
@@ -119,5 +121,43 @@ func TestRestaurarSello(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(pre, marcaOK)); err == nil {
 		t.Fatal("restaurarSello inventó un sello que no había")
+	}
+}
+
+// Un sello de v0.8-v0.20 no lleva "schema": sigue siendo un sello, y hay que
+// devolverlo y no borrarlo (con FrozenAt posterior a selloDesde, sin marcas el
+// volcado se da por incompleto y la máquina congelada se pierde).
+func TestRestaurarSelloSinSchema(t *testing.T) {
+	dir := t.TempDir()
+	volcadoSellado(t, dir)
+	ok := filepath.Join(dir, marcaOK)
+	raw, err := os.ReadFile(ok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var campos map[string]any
+	if err := json.Unmarshal(raw, &campos); err != nil {
+		t.Fatal(err)
+	}
+	if _, hay := campos["schema"]; !hay {
+		t.Fatal("el sello de hoy debería llevar schema")
+	}
+	delete(campos, "schema")
+	raw, err = json.Marshal(campos)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ok, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := retirarSello(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := restaurarSello(dir); err != nil {
+		t.Fatal(err)
+	}
+	congelada := time.Now()
+	if err := volcadoValido(dir, &congelada); err != nil {
+		t.Fatalf("el sello sin schema se perdió: %v", err)
 	}
 }

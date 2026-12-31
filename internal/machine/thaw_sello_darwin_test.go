@@ -120,3 +120,42 @@ func TestThawQueElVMMRechazaConservaElSello(t *testing.T) {
 		t.Fatalf("el VMM no cargó nada y el volcado perdió su sello: %v", verr)
 	}
 }
+
+// El rename del sello se hace y falla su fsync: el thaw no carga, y el volcado,
+// que nadie tocó, tiene que seguir valiendo.
+func TestThawConElFsyncDelSelloFallidoLoConserva(t *testing.T) {
+	m, _ := managerVZ(t)
+	id := "ee55ff66aa77bb96"
+	dir := m.dir(id)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	volcadoSellado(t, dir)
+	m.byID[id] = &api.Machine{ID: id, Name: "vz-fsync", State: api.StateWarm, Egress: "none",
+		IP: knet.GuestIP, CreatedAt: time.Now()}
+	viejo := renombrarMarca
+	renombrarMarca = func(de, a string) error {
+		if err := viejo(de, a); err != nil {
+			return err
+		}
+		if filepath.Base(a) == marcaEnCurso {
+			return syscall.EIO
+		}
+		return nil
+	}
+	t.Cleanup(func() { renombrarMarca = viejo })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	out, err := m.Thaw(ctx, id)
+	if out != nil {
+		defer matarVMM(out.PID)
+	}
+	if err == nil {
+		t.Fatal("el thaw siguió sin haber retirado el sello de forma durable")
+	}
+	congelada := time.Now()
+	if verr := volcadoValido(dir, &congelada); verr != nil {
+		t.Fatalf("sin cargar nada, el volcado perdió su sello: %v", verr)
+	}
+}
