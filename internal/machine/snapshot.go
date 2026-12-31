@@ -153,6 +153,9 @@ func (m *Manager) commit(ctx context.Context, ref, name string, replace bool, co
 		return nil, marcado(ErrNoMachine, "machine %q does not exist", ref)
 	}
 	mc = cur
+	if err := m.sinReanudar(mc); err != nil {
+		return nil, err
+	}
 	// Sin sondeo (un fork, un grafo, o kling save con el agente ya conocido),
 	// un agente que contestó a /healthz basta para decir con_agente: sin
 	// ello, un ECONNRESET o un EOF en el resync de una copia contaba como

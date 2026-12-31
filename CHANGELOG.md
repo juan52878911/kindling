@@ -22,6 +22,7 @@ Binaries for every release are on the [Releases](https://github.com/juan52878911
 - A background process's small writes share one piece in its output buffer: 1 MiB written byte by byte takes 1.2 MiB of guest memory instead of 60.
 - A thaw no longer holds its launch slot while a busy disk retires the dump's seal: it loads the memory paused and waits afterwards (12 at once: the batch's p95 goes from about 450-550 to 170-200 ms; the median is the same).
 - A client that goes away once the guest of a thaw may run no longer cuts the load.
+- Pausing or saving a machine the daemon is still trying to resume, after a failed freeze or a restart, answers with an error instead of going ahead.
 - Freeze and thaw use 12-16 ms less CPU per cycle, and `kling` runs its short commands on one thread (exec 4.1 to 3.9 ms).
 - Listing machines no longer waits, with the daemon's main lock held, for a cgroup write that ends a boot CPU boost.
 - Runs and thaws no longer wait while another machine's memory is written to the copy-on-write store (12 node thaws at once: p50 about 15 ms less).

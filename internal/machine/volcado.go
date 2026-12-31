@@ -102,6 +102,7 @@ var (
 	renombrarMarca = durable.Mover
 	escribirMarca  = durable.Escribir
 	leerMarca      = os.ReadFile
+	sincronizarDir = sincronizarDirectorio
 )
 
 // volcadoEnCurso deja la marca de que empieza un volcado y retira el sello del
@@ -145,16 +146,20 @@ func retirarSello(dir string) error { return volcadoEnCurso(dir) }
 // invalidarVolcado retira el sello, y el registro, del volcado de dir antes de reanudar a un
 // invitado que quedó en pausa: en cuanto corra, esa memoria ya no es la de su
 // disco. Donde no hay nada que se pueda restaurar no escribe, y así con el disco
-// lleno la máquina se reanuda igual.
+// lleno la máquina se reanuda igual. El directorio se sincroniza siempre: el sello
+// puede faltar por un rename que no llegó al disco (el daemon murió antes de su
+// fsync), y un corte del host lo devolvería.
 func invalidarVolcado(dir string) error {
 	_, err := os.Lstat(filepath.Join(dir, marcaOK))
-	if errors.Is(err, os.ErrNotExist) && errors.Is(volcadoValido(dir, nil), errVolcadoIncompleto) {
-		return nil
+	if !errors.Is(err, os.ErrNotExist) || !errors.Is(volcadoValido(dir, nil), errVolcadoIncompleto) {
+		if err := retirarSello(dir); err != nil {
+			return err
+		}
+		if err := borrarRegistro(dir); err != nil {
+			return err
+		}
 	}
-	if err := retirarSello(dir); err != nil {
-		return err
-	}
-	return borrarRegistro(dir)
+	return sincronizarDir(dir)
 }
 
 // selladoOEnDuda dice si el volcado de dir lleva sello, o registro, y vale o no

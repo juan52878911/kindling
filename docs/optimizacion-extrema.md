@@ -731,7 +731,12 @@ La cuarta miró cómo se devuelve el sello:
 
 Queda la ventana que ya tenía `main`: si el daemon muere con el sello retirado y no hay VMM vivo que reanudar, la memoria del freeze se pierde y la máquina arranca de su disco. Si el VMM sigue vivo, el daemon siguiente lo reanuda.
 
-Un test de tabla recorre los instantes del thaw con el VMM vivo o muerto y con cada operación de las marcas fallando (EIO, ENOSPC, EMFILE): un invitado que corrió nunca queda con un volcado que valga. En el laboratorio, 50 cortes con 8 thaws en marcha y el disco ocupado, matando el daemon, el VMM, los dos, los dos en dos reinicios seguidos, o pasando por un kling anterior. De las 400 máquinas, ninguna despertó con memoria que no fuera la de su disco.
+La quinta encontró dos fallos en cómo sigue el daemon siguiente:
+
+- **Un VMM que seguía cargando cuando volvió el daemon se quedaba en pausa para siempre.** Al arrancar, el daemon espera 3 s a que cada VMM diga su estado, y al que no contesta lo daba por despierto. En `main` acaba siéndolo, porque la carga reanuda sola. Al cargar en pausa, nadie mandaba el Resume. Ahora la máquina queda pendiente, el planificador no le enruta nada y el vigilante la reanuda en cuanto el VMM contesta. Mientras tanto no se puede pausar ni guardar. Si el VMM contesta que no llegó a cargar, la máquina queda fallida y el sello no se devuelve.
+- **El sello retirado podía estar solo en memoria.** Si el daemon moría entre el rename y su fsync, el siguiente reanudaba sin sincronizar, y un corte del host podía devolver el sello de un invitado que ya había corrido. Ahora sincroniza siempre antes de reanudar.
+
+Un test de tabla recorre los instantes del thaw con el VMM vivo, muerto o sin contestar y con cada operación de las marcas fallando (EIO, ENOSPC, EMFILE): un invitado que corrió nunca queda con un volcado que valga, y ninguno se reanuda con el sello retirado solo en memoria. En el laboratorio, 50 cortes con 8 thaws en marcha y el disco ocupado, matando el daemon, el VMM, los dos, los dos en dos reinicios seguidos, o pasando por un kling anterior. De las 400 máquinas, ninguna despertó con memoria que no fuera la de su disco. Para el caso del VMM que no contesta se mató el daemon durante la carga y se paró a los VMM hasta después del arranque: antes del arreglo quedaron colgadas 8 de 64 máquinas, y después, ninguna de 64. Con otros 28 cortes de todos los tipos (224 máquinas) tampoco hubo ninguna colgada ni con memoria vieja.
 
 ### Lo que no funcionó o no se hizo
 
