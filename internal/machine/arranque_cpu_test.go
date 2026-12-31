@@ -222,8 +222,14 @@ func TestImpulsoSinSondaBajaCuandoContestaElAgente(t *testing.T) {
 	fijarListo(m, id, api.ReadyUnknown)
 	close(contesta)
 	esperarSecuencia(t, cg, id, []int{200, 50})
-	if got := impulsoQueSeVe(t, m, id); got != 0 {
-		t.Fatalf("tras bajar Get().CPUBoostPct = %d, quería 0", got)
+	// bajar() escribe cpu.max y después retira el impulso: verlo aún un
+	// instante tras la escritura es lo correcto.
+	limite := time.Now().Add(5 * time.Second)
+	for impulsoQueSeVe(t, m, id) != 0 {
+		if time.Now().After(limite) {
+			t.Fatalf("tras bajar Get().CPUBoostPct = %d, quería 0", impulsoQueSeVe(t, m, id))
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
