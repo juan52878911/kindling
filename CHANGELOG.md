@@ -21,7 +21,7 @@ Binaries for every release are on the [Releases](https://github.com/juan52878911
 - Exec output written in small pieces is joined for up to 1 ms before it is sent: 8 MiB from `head` in alpine takes 164 ms instead of 900, and 2,000 lines 29 instead of 48. The first piece still goes out at once.
 - A background process's small writes share one piece in its output buffer: 1 MiB written byte by byte takes 1.2 MiB of guest memory instead of 60.
 - A thaw no longer holds its launch slot while a busy disk retires the dump's seal: it loads the memory paused and waits afterwards (12 at once: the batch's p95 goes from about 450-550 to 170-200 ms; the median is the same).
-- If the daemon and the VMM die during a thaw before the guest runs, the machine stays frozen with its memory instead of being stopped (Linux). A client that goes away once the guest may run no longer cuts the load.
+- A client that goes away once the guest of a thaw may run no longer cuts the load.
 - Freeze and thaw use 12-16 ms less CPU per cycle, and `kling` runs its short commands on one thread (exec 4.1 to 3.9 ms).
 - Listing machines no longer waits, with the daemon's main lock held, for a cgroup write that ends a boot CPU boost.
 - Runs and thaws no longer wait while another machine's memory is written to the copy-on-write store (12 node thaws at once: p50 about 15 ms less).

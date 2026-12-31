@@ -713,17 +713,25 @@ Una segunda revisión encontró cuatro más. Los cuatro se confirmaron y están 
 - **El almacén apartaba sitio para un diferencial que se clona dentro de él**, y podía negar un hueco que sí había.
 - **Faltaban los tests de regresión del listado de snapshots.** Se habían borrado por error en esta misma rama. Han vuelto todos.
 
-La tercera encontró cinco, casi todos en lo que pasa si un thaw se corta. Dos ya estaban en `main`:
+La tercera encontró cuatro más. Los dos primeros ya estaban en `main`:
 
 - **Un sello de las versiones 0.8 a 0.20 se borraba** en vez de devolverse si el VMM no llegaba a cargar, porque no lleva número de esquema.
 - **Si el sello se retiraba y su fsync fallaba, no se devolvía.**
-- **Si el daemon y el VMM morían con el sello retirado, se perdía la memoria** aunque el invitado no hubiera corrido. Ahora el thaw deja una marca en `/run/kindling/thaws` antes de retirar el sello y la quita justo antes de que el invitado pueda correr. Si al reiniciar el daemon la marca sigue ahí, el sello vuelve. Vale solo para el mismo arranque del host y el mismo sello. Tras un corte de luz con el sello ya retirado en disco, el volcado sigue sin valer, como antes. En macOS, y en un daemon sin root, no hay marca y todo queda como estaba.
 - **Sin descriptores libres, una máquina en pausa sin sello contaba como sellada** y perdía su RAM al reiniciar el daemon.
 - **Un temporal a medias de un agente anterior dejaba `/run/kindling` sin el fichero de la generación.**
 
 De paso, si quien pidió el thaw se va cuando el invitado ya puede correr, el thaw termina. Antes se cortaba la carga y la memoria del freeze se perdía. Si se va antes, el sello vuelve.
 
-Se probó matando a la vez el daemon y todos los VMM con 12 thaws en marcha y el disco ocupado. En 28 cortes, 43 de esas máquinas murieron antes de que su invitado corriera: todas siguieron congeladas y despertaron con su RAM y su disco iguales por sha256. Las que ya habían recibido la orden de correr, unas 2 o 3 por corte, quedan paradas con su disco, como siempre.
+La cuarta miró cómo se devuelve el sello:
+
+- **Una marca devolvía el sello a un invitado que sí había corrido.** Esta rama tuvo unas horas una marca en `/run` que decía «el invitado no llegó a correr», para no perder la memoria si el daemon y el VMM morían con el sello retirado. Se quitó: el kling anterior no la conoce, reanuda al invitado y la deja puesta. Si después muere con el VMM antes de guardar el estado, no queda nada que diga que corrió. Con microVM, bajando de versión tras el corte, 7 de 96 máquinas despertaron con memoria vieja sobre un disco que había avanzado.
+- **Un corte entre publicar el sello y borrar la marca del volcado anterior** hacía que el siguiente thaw cortado pusiera el sello viejo sobre el bueno, y se perdía el freeze. Ya pasaba en `main`.
+- **Si falla la reanudación de una máquina cargada en pausa, el sello ya no vuelve.** Con varias vCPU, alguna pudo haber arrancado.
+- **Si no se puede leer si hay un volcado en curso**, uno sin sello ya no se toma por anterior a los sellos.
+
+Queda la ventana que ya tenía `main`: si el daemon muere con el sello retirado y no hay VMM vivo que reanudar, la memoria del freeze se pierde y la máquina arranca de su disco. Si el VMM sigue vivo, el daemon siguiente lo reanuda.
+
+Un test de tabla recorre los instantes del thaw con el VMM vivo o muerto y con cada operación de las marcas fallando (EIO, ENOSPC, EMFILE): un invitado que corrió nunca queda con un volcado que valga. En el laboratorio, 50 cortes con 8 thaws en marcha y el disco ocupado, matando el daemon, el VMM, los dos, los dos en dos reinicios seguidos, o pasando por un kling anterior. De las 400 máquinas, ninguna despertó con memoria que no fuera la de su disco.
 
 ### Lo que no funcionó o no se hizo
 
