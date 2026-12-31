@@ -75,13 +75,12 @@ func anadirTramo(ts []tramo, n tramo) []tramo {
 }
 
 // escribirSinVacias es escribirTramos sin las páginas que sobran
-// (separarVacias). Si dst tenía ahí algo de un volcado anterior, lo perfora.
+// (separarVacias). Si dst tenía ahí algo de un volcado anterior, lo perfora, y
+// lo hace antes de escribir: buscar datos en un fichero con páginas aún sin
+// llevar a disco es mucho más lento, y los tramos no se tocan entre sí.
 func escribirSinVacias(ctx context.Context, in, base *os.File, dst string, ts []tramo) error {
 	datos, vacias, err := separarVacias(ctx, in, base, ts)
 	if err != nil {
-		return err
-	}
-	if err := escribirTramos(ctx, in, dst, datos); err != nil {
 		return err
 	}
 	out, err := abrirPropio(dst, os.O_RDWR)
@@ -94,7 +93,7 @@ func escribirSinVacias(ctx context.Context, in, base *os.File, dst string, ts []
 			return err
 		}
 	}
-	return nil
+	return escribirTramos(ctx, in, dst, datos)
 }
 
 // vaciar perfora t en f, si tiene algo.

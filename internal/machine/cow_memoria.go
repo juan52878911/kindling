@@ -320,10 +320,10 @@ func (a *almacenCoW) actualizarMemoria(ctx context.Context, id string, diff *os.
 	}
 	ruta := filepath.Join(a.dirInstancia(id), memFull)
 	return a.sinCandado(tamTramos(ts), func() error {
-		if err := escribirTramos(ctx, diff, ruta, ts); err != nil {
+		if err := vaciarHuecosDe(diff, ruta, ts); err != nil {
 			return err
 		}
-		if err := vaciarHuecosDe(diff, ruta, ts); err != nil {
+		if err := escribirTramos(ctx, diff, ruta, ts); err != nil {
 			return err
 		}
 		return sincronizarPropio(ruta)
