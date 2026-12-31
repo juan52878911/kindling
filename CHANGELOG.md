@@ -65,6 +65,7 @@ Binaries for every release are on the [Releases](https://github.com/juan52878911
 
 ### Fixed
 
+- Thaw: a machine frozen by v0.8-v0.20 kept no usable dump if its first thaw was refused or cut before loading, and neither did any machine whose seal was moved but failed to sync; both can be thawed again.
 - Daemon: a `state.json` torn by a crash is recovered from the last settled copy; a cut commit, a cut thaw, a dead VMM and a restart in the middle of a thaw no longer leave stale dumps, orphaned VMMs or machines readopted with a stale clock.
 - Restore: the guest resync waits up to 6 s for the network (120 of 120 concurrent creates succeed under load), a copy whose agent never answers is discarded and restored again, and clocks no longer go stale when the agent is slow.
 - Guest agent: `/resync` and its second phase no longer cut or hang other calls, large session environments work, `GET /files` serves only regular files.

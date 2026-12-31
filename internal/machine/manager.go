@@ -4418,9 +4418,11 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 	abortar := func(err error) (*api.Machine, error) {
 		cortarPrecarga()
 		// Sin cargar nada, el volcado sigue valiendo: si el sello ya se
-		// retiró en paralelo con el spawn, vuelve a su sitio.
-		if esperarSello != nil && !intentoCarga && esperarSello() == nil {
-			if rerr := restaurarSello(dir); rerr != nil {
+		// retiró en paralelo con el spawn, vuelve a su sitio. También si
+		// retirarlo dio error: el rename pudo hacerse y fallar su fsync.
+		if esperarSello != nil && !intentoCarga {
+			_ = esperarSello()
+			if rerr := restaurarSello(dir); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
 				log.Printf("warning: thaw: %s: couldn't restore the seal of its memory dump: %v", mc.Name, rerr)
 			}
 		}

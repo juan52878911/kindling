@@ -144,7 +144,8 @@ func retirarSello(dir string) error { return volcadoEnCurso(dir) }
 // restaurarSello deshace retirarSello cuando el volcado no llegó a cargarse
 // (el VMM rechazó el LoadSnapshot): la marca en curso que dejó el rename ES el
 // sello de antes, y vuelve a su sitio. Si la marca no lleva un sello (el
-// volcado era anterior a los sellos), se retira y queda como estaba.
+// volcado era anterior a los sellos), se retira y queda como estaba. Un sello
+// se reconoce por su sha y no por "schema", que los de v0.8-v0.20 no llevan.
 func restaurarSello(dir string) error {
 	ok, enCurso := filepath.Join(dir, marcaOK), filepath.Join(dir, marcaEnCurso)
 	raw, err := os.ReadFile(enCurso)
@@ -152,7 +153,7 @@ func restaurarSello(dir string) error {
 		return err
 	}
 	var s sello
-	if json.Unmarshal(raw, &s) != nil || s.Schema == 0 {
+	if json.Unmarshal(raw, &s) != nil || s.SnapSHA256 == "" {
 		return os.Remove(enCurso)
 	}
 	return renombrarMarca(enCurso, ok)
