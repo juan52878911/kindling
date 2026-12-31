@@ -292,3 +292,48 @@ func TestRetrocesoOrigenesYArranquesEnVuelo(t *testing.T) {
 		t.Fatalf("mismo origen en el plazo: tope %d, quería 4", got)
 	}
 }
+
+// Un disco rápido no cuesta el turno; uno lento lo cede y lo recupera después.
+func TestEsperarSinTurno(t *testing.T) {
+	m := &Manager{launchGate: make(chan struct{}, 1)}
+	entrar := func() func() {
+		t.Helper()
+		soltar, err := m.enterLaunch(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return soltar
+	}
+	hecho := make(chan struct{})
+	close(hecho)
+	soltar, err := m.esperarSinTurno(context.Background(), entrar(), hecho)
+	if err != nil || len(m.launchGate) != 1 {
+		t.Fatalf("con el disco al día: %v, %d huecos", err, len(m.launchGate))
+	}
+
+	hecho = make(chan struct{})
+	go func() {
+		entrar()() // solo entra si el otro cede
+		close(hecho)
+	}()
+	soltar, err = m.esperarSinTurno(context.Background(), soltar, hecho)
+	if err != nil || len(m.launchGate) != 1 {
+		t.Fatalf("con el disco lento: %v, %d huecos", err, len(m.launchGate))
+	}
+
+	hecho = make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		entrar() // se queda dentro
+		cancel()
+		close(hecho)
+	}()
+	soltar, err = m.esperarSinTurno(ctx, soltar, hecho)
+	if err == nil {
+		t.Fatal("volvió sin turno y sin error")
+	}
+	soltar()
+	if n := len(m.launchGate); n != 1 {
+		t.Fatalf("huecos: %d, quería el del otro", n)
+	}
+}

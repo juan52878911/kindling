@@ -139,7 +139,9 @@ func volcadoEnCurso(dir string) error {
 // volcado en curso (volcadoEnCurso), que lo invalida igual que uno a medias
 // hasta que el siguiente Freeze lo selle o un Stop lo borre. Es durable: la
 // marca llega al disco antes de que el invitado vacíe el suyo.
-func retirarSello(dir string) error { return volcadoEnCurso(dir) }
+//
+// Variable para los tests.
+var retirarSello = volcadoEnCurso
 
 // invalidarVolcado retira el sello, y el registro, del volcado de dir antes de reanudar a un
 // invitado que quedó en pausa: en cuanto corra, esa memoria ya no es la de su

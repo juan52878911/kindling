@@ -4469,7 +4469,7 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 	// Se suelta en cuanto la memoria está cargada (P3): lo pesado es el
 	// LoadSnapshot; el resync y las credenciales esperan al invitado, y
 	// reteniéndola una tanda de invitados lentos dejaba el host en ~1 thaw/s.
-	defer release()
+	defer func() { release() }()
 	crono.marca(&crono.p.WaitMS)
 
 	_ = os.Remove(sock)
@@ -4563,9 +4563,13 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 	// rename y un fsync del directorio (un F_FULLFSYNC, ~5 ms en el M4) que
 	// antes iban en serie justo antes de cargar. Se espera antes del
 	// LoadSnapshot: no se carga nada con el sello puesto.
-	selloRetirado := make(chan error, 1)
-	go func() { selloRetirado <- retirarSello(dir) }()
-	esperarSello = sync.OnceValue(func() error { return <-selloRetirado })
+	selloRetirado := make(chan struct{})
+	var errSello error
+	go func() {
+		defer close(selloRetirado)
+		errSello = retirarSello(dir)
+	}()
+	esperarSello = func() error { <-selloRetirado; return errSello }
 	if m.jailerJailed {
 		// El warm también se descongela dentro de un jail, o el aislamiento se
 		// perdería justo en las descongelaciones —que son la mayoría del ciclo—.
@@ -4644,9 +4648,13 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 	// Con un repuesto no hay arranque del VMM que tape el fsync del sello: se
 	// carga en pausa a la vez, y se espera antes de reanudar.
 	if !conRepuesto {
+		if release, err = m.esperarSinTurno(ctx, release, selloRetirado); err != nil {
+			return abortar(err)
+		}
 		if err := antesDeCorrer(); err != nil {
 			return abortar(err)
 		}
+		crono.marca(&crono.p.WaitMS)
 	}
 	if descomp != nil {
 		if err := descomp.esperar(); err != nil {
@@ -4670,6 +4678,7 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 	seguir := base != "" || congelarEnDiff()
 	err = c.ConPlazo(plazoVolcado(max(mc.MemMiB, mc.MemMaxMiB))).LoadSnapshotRepoint(ctx, snapPath, memPath, !conRepuesto, seguir, rp)
 	if err == nil && conRepuesto {
+		release()
 		if err := antesDeCorrer(); err != nil {
 			return abortar(err)
 		}
