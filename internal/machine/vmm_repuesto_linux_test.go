@@ -432,14 +432,17 @@ func thawEnPausa(t *testing.T, repuesto bool) {
 		falla               string // ruta de la API que da un 400
 		reanuda, seConserva bool
 		seVa, sinSchema     bool // quien lo pidió se va esperando al disco; sello de v0.8-v0.20
+		hecho, marcaVieja   bool // el rename del sello se hace; queda la marca de otro volcado
 	}{
 		{nombre: "bien", reanuda: true},
 		{nombre: "el sello no se retira", sello: sinDisco, seConserva: true},
+		{nombre: "el sello no se retira, con una marca vieja", sello: sinDisco, marcaVieja: true, seConserva: true},
+		{nombre: "el sello se retira y falla su fsync", sello: sinDisco, hecho: true, seConserva: true},
 		{nombre: "sin barreras", barreras: sinBarreras, seConserva: true},
 		{nombre: "se va", seVa: true, seConserva: true},
 		{nombre: "se va, sello sin schema", seVa: true, sinSchema: true, seConserva: true},
 		{nombre: "no carga", falla: "PUT /snapshot/load", seConserva: true},
-		{nombre: "no reanuda", falla: "PATCH /vm", reanuda: true, seConserva: true},
+		{nombre: "no reanuda", falla: "PATCH /vm", reanuda: true},
 	} {
 		t.Run(c.nombre, func(t *testing.T) {
 			b := bancoRepuesto(t)
@@ -453,7 +456,6 @@ func thawEnPausa(t *testing.T, repuesto bool) {
 			t.Cleanup(func() { renombrarMarca = viejo })
 
 			b.m.launchGate = make(chan struct{}, 1)
-			usarDirSinCorrer(t)
 			id, _ := b.congelada(t, 1)
 			if repuesto {
 				b.m.prepararRepuesto(id)
@@ -474,6 +476,11 @@ func thawEnPausa(t *testing.T, repuesto bool) {
 			if c.sinSchema {
 				quitarSchema(t, dir)
 			}
+			if c.marcaVieja {
+				if err := os.WriteFile(filepath.Join(dir, marcaEnCurso), []byte(`{"snap_sha256":"de otro volcado"}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			b.m.mu.Lock()
 			b.m.byID[id].Image, b.m.byID[id].VCPUs, b.m.byID[id].MemMiB = "x", 1, 1
 			b.m.mu.Unlock()
@@ -488,6 +495,11 @@ func thawEnPausa(t *testing.T, repuesto bool) {
 					}
 					if c.seVa {
 						cancel()
+					}
+					if c.hecho {
+						if err := viejo(de, a); err != nil {
+							return err
+						}
 					}
 					if c.sello != nil {
 						return c.sello
@@ -505,9 +517,6 @@ func thawEnPausa(t *testing.T, repuesto bool) {
 				case "PATCH /vm":
 					if sellado() {
 						t.Error("el invitado corre con el volcado sellado")
-					}
-					if marcas, _ := os.ReadDir(dirSinCorrer); len(marcas) != 0 {
-						t.Error("el invitado corre y la marca dice que no")
 					}
 				}
 			})
@@ -531,8 +540,8 @@ func thawEnPausa(t *testing.T, repuesto bool) {
 			if c.seConserva && !sellado() {
 				t.Error("el invitado no corrió y el volcado se dio por perdido")
 			}
-			if marcas, _ := os.ReadDir(dirSinCorrer); len(marcas) != 0 {
-				t.Errorf("quedan marcas: %v", marcas)
+			if c.reanuda && sellado() {
+				t.Error("el invitado pudo correr y el volcado vale")
 			}
 		})
 	}

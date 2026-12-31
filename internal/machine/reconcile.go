@@ -6,11 +6,9 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -797,7 +795,7 @@ func (m *Manager) readoptable(mc *api.Machine, pid int, estado string, previa pr
 		mc.PID = 0
 		return false
 	}
-	if estado == estadoNoArrancado || previa.selloDevuelto {
+	if estado == estadoNoArrancado {
 		// F6: el VMM vive pero nunca cargó un volcado ni arrancó un
 		// invitado (el reinicio cortó un thaw o un arranque entre lanzarlo y
 		// cargar). Readoptarlo como running la daba por despierta sin nadie
@@ -806,7 +804,7 @@ func (m *Manager) readoptable(mc *api.Machine, pid int, estado string, previa pr
 		log.Printf("reconcile: %s (%s): its VMM (pid %d) never started a guest; not re-adopting it",
 			mc.Name, shortID(mc.ID), pid)
 		if previa.selloDevuelto {
-			log.Printf("reconcile: %s (%s): its guest never ran; the seal of its memory dump is back and it stays warm",
+			log.Printf("reconcile: %s (%s): its memory dump was never loaded; its seal is back and it stays warm",
 				mc.Name, shortID(mc.ID))
 		}
 		return false
@@ -953,26 +951,6 @@ func (m *Manager) volumenesTrasReconcile(ids []string) {
 	wg.Wait()
 }
 
-// devolverSellosSinCorrer devuelve su sello a las máquinas cuyo thaw cortó el
-// reinicio antes de que el invitado corriera (thaw_sin_correr.go), siga vivo su
-// VMM o no, y dice cuáles son.
-func (m *Manager) devolverSellosSinCorrer() map[string]bool {
-	m.mu.RLock()
-	ids := slices.Collect(maps.Keys(m.byID))
-	m.mu.RUnlock()
-	out := map[string]bool{}
-	for _, id := range ids {
-		hay, err := devolverSinCorrer(m.dir(id))
-		if err != nil {
-			log.Printf("reconcile: %s: couldn't put back the seal of a memory dump whose guest never ran: %v", shortID(id), err)
-		}
-		if hay {
-			out[id] = true
-		}
-	}
-	return out
-}
-
 // estadoNoArrancado es lo que contesta el VMM (Firecracker, kling-vz y
 // kling-hv) antes de cargar un volcado o arrancar un invitado.
 const estadoNoArrancado = "Not started"
@@ -983,7 +961,8 @@ type previaReadopcion struct {
 	// sellado: su volcado sigue sellado y vale, o no se pudo comprobar; no se
 	// reanuda.
 	sellado bool
-	// selloDevuelto: su invitado no llegó a correr en un thaw y el sello que este retiró volvió a su sitio (restaurarSello).
+	// selloDevuelto: su VMM no llegó a arrancar (estadoNoArrancado) en un
+	// thaw y el sello que este retiró volvió a su sitio (restaurarSello).
 	selloDevuelto bool
 	// reanudado: se le pidió el Resume, con el resultado en errReanudar.
 	reanudado   bool
@@ -1011,7 +990,6 @@ func (m *Manager) prepararReadopcion(live map[string]int, estados map[string]str
 		pausada   bool
 		memMiB    int
 	}
-	devueltos := m.devolverSellosSinCorrer()
 	var cands, commits []candidata
 	var sinArrancar, mudas []string
 	m.mu.RLock()
@@ -1025,9 +1003,6 @@ func (m *Manager) prepararReadopcion(live map[string]int, estados map[string]str
 					memMiB: max(mc.MemMiB, mc.MemMaxMiB)})
 				continue
 			}
-		}
-		if devueltos[id] {
-			continue
 		}
 		// Un thaw cortado antes de cargar: el VMM no ha cargado nada, así
 		// que el volcado sigue intacto y su sello (que el thaw convirtió en
@@ -1068,9 +1043,6 @@ func (m *Manager) prepararReadopcion(live map[string]int, estados map[string]str
 			log.Printf("reconcile: %s: couldn't put back the seal of a memory dump its VMM never loaded: %v", shortID(id), err)
 			continue
 		}
-		out[id] = previaReadopcion{selloDevuelto: true}
-	}
-	for id := range devueltos {
 		out[id] = previaReadopcion{selloDevuelto: true}
 	}
 	var mu sync.Mutex

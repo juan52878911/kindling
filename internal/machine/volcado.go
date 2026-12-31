@@ -93,14 +93,15 @@ type sello struct {
 	Comprimido *comprimido `json:"compressed,omitempty"`
 }
 
-// Las dos operaciones de disco de las marcas, como variables para que un test
-// simule un disco lleno (ENOSPC) sin llenar ninguno.
+// Las operaciones de disco de las marcas, como variables para que un test simule
+// un disco lleno o que falla (ENOSPC, EIO).
 var (
 	// Mover y no Renombrar (P2): las marcas se escriben durables
 	// (escribirMarca), así que lo único que falta al moverlas es el rename y
 	// el fsync del directorio.
 	renombrarMarca = durable.Mover
 	escribirMarca  = durable.Escribir
+	leerMarca      = os.ReadFile
 )
 
 // volcadoEnCurso deja la marca de que empieza un volcado y retira el sello del
@@ -182,9 +183,15 @@ func selladoOEnDuda(dir string, congelada *time.Time) bool {
 // sello de antes, y vuelve a su sitio. Si la marca no lleva un sello (el
 // volcado era anterior a los sellos), se retira y queda como estaba. Un sello
 // se reconoce por su sha y no por "schema", que los de v0.8-v0.20 no llevan.
+//
+// Con el sello en su sitio no hay nada que deshacer: la marca que quede al lado
+// es de un volcado anterior (un corte entre publicarSello y borrarla).
 func restaurarSello(dir string) error {
 	ok, enCurso := filepath.Join(dir, marcaOK), filepath.Join(dir, marcaEnCurso)
-	raw, err := os.ReadFile(enCurso)
+	if _, err := os.Lstat(ok); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	raw, err := leerMarca(enCurso)
 	if err != nil {
 		return err
 	}
@@ -376,7 +383,7 @@ func volcadoValido(dir string, congelada *time.Time) error {
 	if err := falta("snap.file"); err != nil {
 		return err
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, marcaOK))
+	raw, err := leerMarca(filepath.Join(dir, marcaOK))
 	// Un sello comprimido (volcado_comprimido.go) no tiene mem.file: lo
 	// comprueba más abajo, contra mem.lz4.
 	if err != nil || leerSelloDe(raw).Comprimido == nil {
@@ -386,10 +393,9 @@ func volcadoValido(dir string, congelada *time.Time) error {
 	}
 	if errors.Is(err, os.ErrNotExist) {
 		if _, err := os.Stat(filepath.Join(dir, marcaEnCurso)); err == nil {
-			if hay, err := selloSinCorrer(dir); hay || err != nil {
-				return fmt.Errorf("a thaw that never ran its guest retired its seal, and it isn't back yet: %w", errors.Join(errSelloPorDevolver, err))
-			}
 			return fmt.Errorf("%w: the freeze was interrupted before it finished writing", errVolcadoIncompleto)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
 		}
 		if congelada != nil && congelada.After(selloDesde) {
 			return fmt.Errorf("%w: it was frozen on %s by a version that seals its freezes, and the seal is missing",

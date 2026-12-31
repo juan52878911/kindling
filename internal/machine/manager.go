@@ -4320,9 +4320,6 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 	if m.JailerBlocked != "" {
 		return nil, errors.New(m.JailerBlocked)
 	}
-	// El sello que un thaw cortado no llegó a devolver (thaw_sin_correr.go). Si
-	// no se puede, lo dice volcadoValido.
-	_, _ = devolverSinCorrer(dir)
 	// Un freeze que un corte dejó en su registro (volcado_registro.go).
 	if _, err := m.aplicarRegistro(ctx, mc.ID); err != nil {
 		return nil, fmt.Errorf("machine %q can't be thawed: %w", mc.Name, err)
@@ -4538,8 +4535,6 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 			_ = esperarSello()
 			if rerr := restaurarSello(dir); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
 				log.Printf("warning: thaw: %s: couldn't restore the seal of its memory dump: %v", mc.Name, rerr)
-			} else {
-				_ = quitarSinCorrer(dir)
 			}
 		}
 		if pid > 0 {
@@ -4574,7 +4569,7 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 	var errSello error
 	go func() {
 		defer close(selloRetirado)
-		errSello = retirarSelloSinCorrer(dir)
+		errSello = retirarSello(dir)
 	}()
 	esperarSello = func() error { <-selloRetirado; return errSello }
 	if m.jailerJailed {
@@ -4657,7 +4652,7 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 	// después, ya sin el turno de la puerta: los pocos que caben en ella hacían
 	// esperar a todos los demás.
 	enPausa := false
-	if cargaEnPausa {
+	if runtime.GOOS == "linux" {
 		select {
 		case <-selloRetirado:
 		default:
@@ -4693,9 +4688,6 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := quitarSinCorrer(dir); err != nil {
-			return fmt.Errorf("machine %q can't be thawed: %w", mc.Name, err)
-		}
 		pudoCorrer, ctxCorrer = true, context.WithoutCancel(ctx)
 		return nil
 	}
@@ -4728,8 +4720,9 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 		// volcado sigue describiendo su disco, así que recupera su sello. Sin
 		// respuesta (un plazo, el socket cortado) no se sabe si reanudó y se
 		// queda sin sello: falla cerrado. (Si no llegó a pedirse, lo devuelve
-		// abortar.)
-		if pudoCorrer && errorDelVMM(err) {
+		// abortar.) Tampoco vuelve si lo que falla es reanudar una cargada en
+		// pausa: con varias vCPU, alguna pudo haber arrancado.
+		if pudoCorrer && !enPausa && errorDelVMM(err) {
 			if rerr := restaurarSello(dir); rerr != nil {
 				log.Printf("warning: thaw: %s: couldn't restore the seal of its memory dump after a failed load: %v", mc.Name, rerr)
 			}
