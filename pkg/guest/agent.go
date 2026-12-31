@@ -188,7 +188,7 @@ func newAgent(diferido bool) (*Agent, error) {
 	ajustarLimiteMemoria()
 	ajustarInformeLibres(cmdlineParams().values[api.FreePageOrderBootParam])
 
-	montarDirGeneracion()
+	dirGeneracionEnRAM()
 	// La red (kling.net=) antes que la ruta de MMDS, que cuelga de eth0, y sin
 	// diferir: el daemon habla con el agente por ella. Sin parámetro, la puso el
 	// kernel con ip=.

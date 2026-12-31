@@ -351,6 +351,7 @@ func segundoTiempo(restore string, gen uint64) {
 		}
 	}
 	t0 := time.Now()
+	dirGeneracionEnRAM()
 	if err := writeGenerationSi(generationFile, gen, func() bool { return !vencido() }); err != nil {
 		log.Printf("resync: writing %s: %v", generationFile, err)
 	}

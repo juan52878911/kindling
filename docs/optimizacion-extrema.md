@@ -537,7 +537,7 @@ La pérdida de 1,4 ms del primer proceso de alpine `-fresh`, apuntada en la prim
 - **Los fsync del freeze van a la vez**, y el sello se prepara mientras tanto con un nombre temporal. Recibe el suyo cuando los datos están en disco.
 - **Freeze y `rm` contestan con la RAM ya devuelta.** El VMM suelta la memoria en ~1 ms; los ~12 ms siguientes son KVM deshaciendo una VM vacía. Eso termina en segundo plano, con el cerrojo de la máquina puesto. Un `rm` con volúmenes sigue esperando a que muera.
 - **El directorio del almacén se monta dentro de la jaula**, en el espacio de montajes del VMM (`open_tree` y `move_mount`, Linux 5.12). Antes pasaba por la tabla del host, y systemd la releía entera. En un kernel más viejo se sigue montando en el host.
-- **`/run/kindling` es un tmpfs en el invitado.** El agente ensuciaba el disco en cada thaw y el freeze siguiente lo pagaba.
+- **`/run/kindling` vive en la RAM del invitado.** El agente ensuciaba el disco en cada thaw y el freeze siguiente lo pagaba. Es un enlace a `/dev` y no un montaje, para que un entrypoint que vacíe `/run` no falle.
 - **save** calcula los digests mientras el disco escribe, y pide al invitado que escriba lo pendiente antes de la pausa, para que las copias no lo repitan.
 - **No se guardan las páginas que el invitado devolvió** si el dorado también está vacío ahí. El globo devuelve al host lo que el invitado libera, y Firecracker lo volcaba como ceros escritos. Si el dorado tiene algo en ese sitio, el cero se guarda. La memoria del siguiente thaw las lleva igualmente en caché: sin eso, el primer proceso perdía 3-4 ms.
 - **El thaw no busca montajes de una jaula que no existe.** Medio milisegundo.
