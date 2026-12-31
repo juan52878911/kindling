@@ -148,6 +148,12 @@ func retirarSello(dir string) error { return volcadoEnCurso(dir) }
 // se reconoce por su sha y no por "schema", que los de v0.8-v0.20 no llevan.
 func restaurarSello(dir string) error {
 	ok, enCurso := filepath.Join(dir, marcaOK), filepath.Join(dir, marcaEnCurso)
+	// Con el sello en su sitio no hay nada que devolver: un corte al congelar
+	// (entre sellar y borrar la marca) deja además una marca con el sello
+	// ANTERIOR, que no puede pisar al bueno.
+	if _, err := os.Lstat(ok); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	raw, err := os.ReadFile(enCurso)
 	if err != nil {
 		return err

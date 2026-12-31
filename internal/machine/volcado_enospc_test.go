@@ -161,3 +161,29 @@ func TestRestaurarSelloSinSchema(t *testing.T) {
 		t.Fatalf("el sello sin schema se perdió: %v", err)
 	}
 }
+
+// Un corte entre sellar y borrar la marca deja las dos, y la marca lleva el
+// sello del congelado anterior: no puede pisar al bueno.
+func TestRestaurarSelloNoPisaAlBueno(t *testing.T) {
+	dir := t.TempDir()
+	volcadoSellado(t, dir)
+	viejo, err := os.ReadFile(filepath.Join(dir, marcaOK))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "snap.file"), []byte("y"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := sellarVolcado(dir, "", "", "", false); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, marcaEnCurso), viejo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := restaurarSello(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := volcadoValido(dir, nil); err != nil {
+		t.Fatalf("el sello anterior pisó al bueno: %v", err)
+	}
+}
