@@ -80,18 +80,13 @@ const guestRequestMaxBody = 2 * api.GuestMaxBodyCap
 // progressBody envuelve el cuerpo de una respuesta del invitado (resp.Body) y
 // corta la lectura si un solo Read no vuelve en su plazo. Cerrar el cuerpo
 // desde el lado del daemon hace que el Read bloqueado en la conexión real
-// también se destrabe con un error, así que la goroutine que lo espera no se
-// queda huérfana.
+// también se destrabe con un error: por eso Read puede leer en el búfer de
+// quien llama, sin una goroutine ni una copia por lectura.
 type progressBody struct {
 	body  io.ReadCloser
 	plazo time.Duration
-	// buf es donde lee la goroutine; se copia a b solo si vuelve a tiempo.
-	// Leer directamente en b dejaba que un Read tardío, tras el plazo,
-	// escribiera en un buffer que el llamador ya había reutilizado. Solo hay
-	// una goroutine a la vez: tras un plazo vencido, err queda fijado y no se
-	// lanza ninguna más, así que buf no se comparte nunca.
-	buf []byte
-	err error
+	corte *time.Timer // cierra body; solo corre durante un Read
+	err   error
 }
 
 // wrapGuestBody es cómo se usa progressBody: se llama justo tras
@@ -113,27 +108,17 @@ func (p *progressBody) Read(b []byte) (int, error) {
 	if p.err != nil {
 		return 0, p.err
 	}
-	if len(b) == 0 {
-		return 0, nil
+	if p.corte == nil {
+		p.corte = time.AfterFunc(p.plazo, func() { _ = p.body.Close() })
+	} else {
+		p.corte.Reset(p.plazo)
 	}
-	if cap(p.buf) < len(b) {
-		p.buf = make([]byte, len(b))
-	}
-	buf := p.buf[:len(b)]
-	type resultado struct {
-		n   int
-		err error
-	}
-	ch := make(chan resultado, 1)
-	go func() { n, err := p.body.Read(buf); ch <- resultado{n, err} }()
-	select {
-	case r := <-ch:
-		return copy(b, buf[:r.n]), r.err
-	case <-time.After(p.plazo):
-		_ = p.body.Close() // destraba el Read de la goroutine de arriba
+	n, err := p.body.Read(b)
+	if !p.corte.Stop() {
 		p.err = fmt.Errorf("the guest agent stopped answering (no data for %s)", p.plazo)
 		return 0, p.err
 	}
+	return n, err
 }
 
 func (p *progressBody) Close() error { return p.body.Close() }
