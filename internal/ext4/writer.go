@@ -769,14 +769,22 @@ type dataWriter struct {
 	inflight bool
 }
 
+// tamEscritura es lo más que junta dataWriter en una escritura.
+const tamEscritura = 8 << 20
+
 func (d *dataWriter) write(block uint64, b []byte) error {
-	if len(d.buf) > 0 && (block != d.start+uint64(len(d.buf)/blockSize) || len(d.buf) >= 8<<20) {
+	if len(d.buf) > 0 && (block != d.start+uint64(len(d.buf)/blockSize) || len(d.buf) >= tamEscritura) {
 		if err := d.flush(); err != nil {
 			return err
 		}
 	}
 	if len(d.buf) == 0 {
 		d.start = block
+	}
+	if d.buf == nil {
+		// Entero de una vez: hacerlo crecer con append dejaba cinco veces su
+		// tamaño en basura.
+		d.buf = make([]byte, 0, tamEscritura)
 	}
 	d.buf = append(d.buf, b...)
 	return nil

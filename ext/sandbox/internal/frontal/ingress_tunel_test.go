@@ -279,3 +279,25 @@ func TestIngresoDeclaraPuertoSinPisar(t *testing.T) {
 		t.Fatal("pasó con kling.ports lleno")
 	}
 }
+
+// Al caducar la entrada de la caché, el túnel ya abierto se sigue usando: antes
+// cada refresco estrenaba transporte y dejaba el anterior con sus conexiones.
+func TestIngresoTunelSobreviveAlRefresco(t *testing.T) {
+	b := montarTunel(t, true, nil)
+	cab := map[string]string{"Authorization": "Bearer " + tokenAlice}
+	for range 3 {
+		if resp, _ := b.get(t, 3000, "/", cab); resp.StatusCode != 200 {
+			t.Fatalf("HTTP por túnel: %d", resp.StatusCode)
+		}
+		g := b.s.ingreso
+		g.mu.Lock()
+		e := g.cache[b.id]
+		g.mu.Unlock()
+		e.mu.Lock()
+		e.hasta = time.Time{}
+		e.mu.Unlock()
+	}
+	if n := b.nTuneles(); n != 1 {
+		t.Fatalf("%d túneles para tres peticiones seguidas, quería 1", n)
+	}
+}

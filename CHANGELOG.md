@@ -26,6 +26,13 @@ Binaries for every release are on the [Releases](https://github.com/juan52878911
 - Freeze and thaw use 12-16 ms less CPU per cycle, and `kling` runs its short commands on one thread (exec 4.1 to 3.9 ms).
 - Listing machines no longer waits, with the daemon's main lock held, for a cgroup write that ends a boot CPU boost.
 - Runs and thaws no longer wait while another machine's memory is written to the copy-on-write store (12 node thaws at once: p50 about 15 ms less).
+- Exec output, image import and the credential proxy cost less: a short exec allocates about 85% less in the daemon and the client, layers are decompressed, hashed and written at the same time, and the proxy keeps up to 16 connections open to a provider instead of 8.
+- MCP and sandbox gateways do less work per request: proxied responses reuse their copy buffers, the sandbox ingress reads one sandbox instead of listing the host, counting a tenant's quota no longer lists every machine, and connections to linked MCP servers and sandbox ports are kept open under concurrency.
+
+### Fixed
+
+- MCP gateway: under sustained load the per-request liveness probe used up the host's ephemeral ports and a healthy instance was taken for dead; linked services no longer vanish when the daemon fails to list them; data race in the multi-host router when one conversation calls two services at once.
+- kling-sandbox gateway: with auditing or OTLP on, request bodies over 256 KiB lost one byte.
 
 ## [1.0.0-rc.3] - 2026-12-30
 

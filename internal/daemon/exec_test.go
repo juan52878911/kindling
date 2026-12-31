@@ -1,11 +1,13 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -24,9 +26,10 @@ func eventsFrom(lines ...string) io.Reader {
 	return strings.NewReader(strings.Join(lines, "\n") + "\n")
 }
 
-func collect(ch <-chan api.ExecEvent) []api.ExecEvent {
+func collect(evs iter.Seq[api.ExecEvent]) []api.ExecEvent {
 	var out []api.ExecEvent
-	for ev := range ch {
+	for ev := range evs {
+		ev.Data = bytes.Clone(ev.Data)
 		out = append(out, ev)
 	}
 	return out

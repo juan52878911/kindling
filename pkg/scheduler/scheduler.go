@@ -71,6 +71,13 @@ func aliveAddr(addr string) bool {
 	if err != nil {
 		return false
 	}
+	// RST en vez de FIN: se marca una vez por petición de sesión, y cada cierre
+	// normal deja un TIME_WAIT (30-60 s) hacia el mismo invitado. A unos cientos
+	// de peticiones por segundo se acababan los puertos efímeros, el dial
+	// fallaba y una instancia sana se daba por muerta.
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.SetLinger(0)
+	}
 	conn.Close()
 	return true
 }
@@ -810,10 +817,27 @@ func (g *Scheduler) topeReplicas(service string) int {
 // proxyInvitado arma el proxy hacia una microVM, sin la credencial del gateway.
 func proxyInvitado(target *url.URL) *httputil.ReverseProxy {
 	p := httputil.NewSingleHostReverseProxy(target)
+	p.BufferPool = ProxyBuffers
 	sinCredencialDelGateway(p)
 	soloRespuestaPermitida(p)
 	return p
 }
+
+// ProxyBuffers son los búferes con los que un ReverseProxy copia el cuerpo de
+// la respuesta. Sin ellos pide 32 KiB por petición: más de la mitad de lo que
+// reservaba el camino de una sesión MCP.
+var ProxyBuffers httputil.BufferPool = &buferesProxy{}
+
+type buferesProxy struct{ p sync.Pool }
+
+func (b *buferesProxy) Get() []byte {
+	if v, ok := b.p.Get().(*[32 << 10]byte); ok {
+		return v[:]
+	}
+	return make([]byte, 32<<10)
+}
+
+func (b *buferesProxy) Put(buf []byte) { b.p.Put((*[32 << 10]byte)(buf)) }
 
 // cabecerasDelInvitado son las cabeceras de respuesta que el otro lado puede
 // imponer al cliente: las del protocolo MCP (Streamable HTTP) y las de HTTP que
@@ -935,8 +959,11 @@ func (g *Scheduler) rebind(sid string, e *entry) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if rt, ok := g.routes[sid]; ok {
-		rt.machineID, rt.ip, rt.fwd, rt.proxy = e.machineID, e.ip, e.fwd, e.proxy
-		rt.lastUse = time.Now()
+		// Una copia: quien ya tiene la ruta la lee sin candado mientras sirve.
+		nueva := *rt
+		nueva.machineID, nueva.ip, nueva.fwd, nueva.proxy = e.machineID, e.ip, e.fwd, e.proxy
+		nueva.lastUse = time.Now()
+		g.routes[sid] = &nueva
 	}
 }
 

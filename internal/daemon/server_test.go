@@ -228,40 +228,35 @@ func TestHandleRunCuerpoInvalidoSigueSiendo400(t *testing.T) {
 	}
 }
 
-// cuerpoTardio escribe en el buffer de Read cuando se le suelta, ignorando
-// que ya lo cerraron: el peor caso de un Read que vuelve tras el plazo.
+// cuerpoTardio da datos justo al cerrarlo: un Read que vuelve con algo cuando
+// el plazo ya venció.
 type cuerpoTardio struct {
-	soltar chan struct{}
-	hecho  chan struct{}
+	cerrado  chan struct{}
+	lecturas int
 }
 
 func (c *cuerpoTardio) Read(p []byte) (int, error) {
-	<-c.soltar
-	n := copy(p, "TARDE")
-	close(c.hecho)
-	return n, nil
+	c.lecturas++
+	<-c.cerrado
+	return copy(p, "TARDE"), nil
 }
 
-func (c *cuerpoTardio) Close() error { return nil }
+func (c *cuerpoTardio) Close() error { close(c.cerrado); return nil }
 
-// Un Read que vuelve DESPUÉS del plazo no escribe en el buffer del llamador
-// (que para entonces puede estar reutilizándolo), y los Read siguientes
-// devuelven el mismo error sin lanzar otra lectura.
-func TestProgressBodyLecturaTardiaNoPisaElBuffer(t *testing.T) {
-	c := &cuerpoTardio{soltar: make(chan struct{}), hecho: make(chan struct{})}
+// Un Read que vuelve DESPUÉS del plazo no cuenta como datos, y los Read
+// siguientes devuelven el mismo error sin lanzar otra lectura.
+func TestProgressBodyLecturaTardiaNoCuenta(t *testing.T) {
+	c := &cuerpoTardio{cerrado: make(chan struct{})}
 	pb := wrapGuestBodyCon(c, 20*time.Millisecond)
 
-	b := []byte("-----")
-	if _, err := pb.Read(b); err == nil {
-		t.Fatal("quería el error de plazo vencido")
+	b := make([]byte, 5)
+	for range 2 {
+		if n, err := pb.Read(b); n != 0 || err == nil || !strings.Contains(err.Error(), "stopped answering") {
+			t.Fatalf("tras el plazo, Read = %d, %v", n, err)
+		}
 	}
-	close(c.soltar)
-	<-c.hecho
-	if string(b) != "-----" {
-		t.Fatalf("la lectura tardía escribió en el buffer del llamador: %q", b)
-	}
-	if _, err := pb.Read(b); err == nil || !strings.Contains(err.Error(), "stopped answering") {
-		t.Fatalf("tras el plazo, Read = %v; quería el mismo error", err)
+	if c.lecturas != 1 {
+		t.Fatalf("se leyó %d veces; tras el plazo no se lee más", c.lecturas)
 	}
 }
 

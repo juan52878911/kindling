@@ -19,7 +19,10 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync"
 	"time"
+
+	"github.com/juan52878911/kindling/internal/execflujo"
 )
 
 // Límites de la ejecución. El daemon rechaza lo que se pase de los máximos y
@@ -219,6 +222,10 @@ type ExecError struct{ Message string }
 
 func (e *ExecError) Error() string { return e.Message }
 
+// bufsExec son los búferes de línea de Exec: uno nuevo por llamada era casi
+// toda la memoria de un comando corto.
+var bufsExec = sync.Pool{New: func() any { return new([64 << 10]byte) }}
+
 // Exec ejecuta un comando dentro de la máquina y va pasando los trozos de salida
 // a onOutput según llegan (stream es "stdout" o "stderr"). Devuelve el resultado
 // final, sin la salida si hubo onOutput. Si onOutput es nil, la salida se
@@ -269,14 +276,23 @@ func (c *Client) Exec(ctx context.Context, ref string, r ExecRequest, onOutput f
 	// Un trozo son hasta 32 KiB de salida, que en base64 y con el sobre JSON
 	// ronda los 44 KiB: el búfer por defecto del Scanner (64 KiB) ya da, pero se
 	// deja margen para no depender de eso.
-	sc.Buffer(make([]byte, 64<<10), 1<<20)
+	buf := bufsExec.Get().(*[64 << 10]byte)
+	defer bufsExec.Put(buf)
+	sc.Buffer(buf[:], 1<<20)
+	var datos []byte
 	for sc.Scan() {
 		line := bytes.TrimSpace(sc.Bytes())
 		if len(line) == 0 {
 			continue
 		}
 		var ev ExecEvent
-		if err := json.Unmarshal(line, &ev); err != nil {
+		var ok bool
+		// onOutput puede quedarse con los datos: para él, un slice nuevo.
+		if ev.Stream, ev.Data, ok = execflujo.Leer(datos[:0], line); ok {
+			if onOutput == nil {
+				datos = ev.Data
+			}
+		} else if err := json.Unmarshal(line, &ev); err != nil {
 			return nil, fmt.Errorf("unreadable exec event: %w", err)
 		}
 		switch {

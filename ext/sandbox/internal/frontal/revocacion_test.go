@@ -110,11 +110,10 @@ func TestRevWebSocketSobreviveARevocar(t *testing.T) {
 func TestRevPeticionEnVueloDuranteLaRevocacion(t *testing.T) {
 	b := montarIngreso(t, nil)
 	_, ep := b.endpoint(t, tokenAlice, EndpointPeticion{Port: 3000, TTLSeconds: 600})
-	// Retiene el siguiente listado (el de la petición) con lo que hay ahora.
+	// Retiene la siguiente lectura (la de la petición) con lo que hay ahora.
+	espera, empezada := make(chan struct{}), make(chan struct{})
 	b.f.mu.Lock()
-	b.f.sandboxesEspera, b.f.sandboxesEmpezado = make(chan struct{}), make(chan struct{})
-	b.f.sandboxesFoto = true
-	b.f.sandboxesColgarN = b.f.sandboxesLlamadas + 1
+	b.f.lecturaEspera, b.f.lecturaEmpezada = espera, empezada
 	b.f.mu.Unlock()
 	cod := make(chan int, 1)
 	go func() {
@@ -130,14 +129,14 @@ func TestRevPeticionEnVueloDuranteLaRevocacion(t *testing.T) {
 		cod <- resp.StatusCode
 	}()
 	select {
-	case <-b.f.sandboxesEmpezado:
+	case <-empezada:
 	case <-time.After(5 * time.Second):
-		t.Fatal("la petición no llegó a listar el host")
+		t.Fatal("la petición no llegó a leer el sandbox")
 	}
 	r := pide(t, b.srv, tokenAlice, "DELETE", "/v1/sandboxes/"+b.id+"/endpoints/3000", nil)
 	esperaCodigo(t, r, 204)
 	r.Body.Close()
-	close(b.f.sandboxesEspera)
+	close(espera)
 	select {
 	case c := <-cod:
 		if c != 401 {

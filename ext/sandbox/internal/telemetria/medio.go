@@ -78,10 +78,9 @@ func Medio(next http.Handler, c Config) http.Handler {
 		}
 		if ruta.Cuerpo && r.Body != nil && r.Body != http.NoBody {
 			b, _ := io.ReadAll(io.LimitReader(r.Body, maxCuerpo+1))
-			if len(b) > maxCuerpo {
-				ev.CuerpoCortado, b = true, b[:maxCuerpo]
-			}
-			ev.Cuerpo = b
+			ev.CuerpoCortado = len(b) > maxCuerpo
+			ev.Cuerpo = b[:min(len(b), maxCuerpo)]
+			// Al handler le va todo lo leído, también el byte de más.
 			r.Body = restoCuerpo{io.MultiReader(bytes.NewReader(b), r.Body), r.Body}
 		}
 		var cuenta *contador

@@ -49,6 +49,9 @@ func TestMain(m *testing.M) {
 	}
 	// Un fichero sin permiso de ejecución no cuenta.
 	os.WriteFile(filepath.Join(dir, "kling-notexec"), []byte("#!/bin/sh\n"), 0o644)
+	// Con la máquina cargada, el primer arranque de un binario recién escrito
+	// pasa de los 2 s de siempre; el plazo lo prueban los que lo bajan.
+	ManifestTimeout = time.Minute
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)
@@ -56,7 +59,10 @@ func TestMain(m *testing.M) {
 
 func discover(t *testing.T) *Registry {
 	t.Helper()
-	ManifestTimeout = 1 * time.Second
+	// Menos que lo que duerme kling-slow.
+	viejo := ManifestTimeout
+	ManifestTimeout = 3 * time.Second
+	defer func() { ManifestTimeout = viejo }()
 	return Discover(context.Background(), Options{
 		Core:    []string{"ps", "run", "status"},
 		Version: "0.5.0",

@@ -110,10 +110,13 @@ type falso struct {
 	sandboxesUnaVez   sync.Once
 	sandboxesColgarN  int
 	sandboxesLlamadas int
-	// sandboxesFoto hace que el GET /sandboxes retenido conteste con lo que
-	// había al RECIBIRLO y no al soltarlo: un listado lento cuyo contenido ya
-	// es viejo cuando llega.
-	sandboxesFoto bool
+	maquinasLlamadas  int // GET /machines
+	// lecturaEspera, si no es nil, para el SIGUIENTE GET /machines/{ref} (solo
+	// ese) hasta que se cierre, y contesta con lo que había al RECIBIRLO: una
+	// lectura lenta cuyo contenido ya es viejo cuando llega. Antes cierra
+	// lecturaEmpezada.
+	lecturaEspera   chan struct{}
+	lecturaEmpezada chan struct{}
 	// etiquetasDemora retrasa cada PUT labels antes de aplicarlo: ensancha la
 	// ventana entre leer y escribir de dos réplicas del frontal.
 	etiquetasDemora time.Duration
@@ -397,19 +400,6 @@ func (f *falso) rutas() http.Handler {
 			failDaemon(w, 500, fmt.Errorf("listing timed out"))
 			return
 		}
-		var foto []*api.Machine
-		if colgar && f.sandboxesFoto {
-			f.mu.Lock()
-			foto = []*api.Machine{}
-			for _, mc := range f.maquinas {
-				if mc.Labels[api.LabelKind] == api.KindSandbox {
-					c := *mc
-					c.Labels = api.MergeLabels(nil, mc.Labels)
-					foto = append(foto, &c)
-				}
-			}
-			f.mu.Unlock()
-		}
 		if colgar {
 			f.sandboxesUnaVez.Do(func() { close(f.sandboxesEmpezado) })
 			select {
@@ -417,10 +407,6 @@ func (f *falso) rutas() http.Handler {
 			case <-r.Context().Done():
 				return
 			}
-		}
-		if foto != nil {
-			writeJSON(w, 200, foto)
-			return
 		}
 		f.mu.Lock()
 		out := []*api.Machine{}
@@ -475,15 +461,24 @@ func (f *falso) rutas() http.Handler {
 	})
 	m.HandleFunc("GET /machines/{ref}", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
-		defer f.mu.Unlock()
 		f.lecturas++
+		espera := f.lecturaEspera
+		f.lecturaEspera = nil
+		var c api.Machine
 		mc, ok := f.maquinas[r.PathValue("ref")]
+		if ok {
+			c = *mc
+			c.Labels = api.MergeLabels(nil, mc.Labels)
+		}
+		f.mu.Unlock()
+		if espera != nil {
+			close(f.lecturaEmpezada)
+			<-espera
+		}
 		if !ok {
 			failDaemon(w, 404, fmt.Errorf("no machine"))
 			return
 		}
-		c := *mc
-		c.Labels = api.MergeLabels(nil, mc.Labels)
 		writeJSON(w, 200, &c)
 	})
 	m.HandleFunc("PUT /machines/{ref}/labels", func(w http.ResponseWriter, r *http.Request) {
@@ -938,6 +933,7 @@ func (c *conexionShell) leer(t *testing.T) (byte, []byte) {
 func (f *falso) rutasGrafos(m *http.ServeMux) {
 	m.HandleFunc("GET /machines", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
+		f.maquinasLlamadas++
 		out := []*api.Machine{}
 		for _, mc := range f.maquinas {
 			c := *mc

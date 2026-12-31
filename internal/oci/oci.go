@@ -646,14 +646,18 @@ func unpackCon(ctx context.Context, l Layer, dst string, budget *atomic.Int64, m
 	if err != nil {
 		return err
 	}
-	// El diff_id, por fuera de unpackReader: que no case no es que el blob
-	// esté dañado (su sha256 se comprobó), sino que la imagen miente; no se
-	// desaloja.
-	var src io.Reader = &unpackReader{ctx: ctx, r: rc, left: budget, max: max}
+	src := &unpackReader{ctx: ctx, r: rc, left: budget, max: max}
+	var h hash.Hash
 	if l.DiffID != "" {
-		src = newDiffIDReader(src, l.DiffID)
+		h = sha256.New()
 	}
-	n, err := io.Copy(f, src)
+	n, err := volcar(f, h, src)
+	// Que el diff_id no case no es que el blob esté dañado (su sha256 se
+	// comprobó), sino que la imagen miente: no es errCapaDañada y no se
+	// desaloja.
+	if err == nil && h != nil {
+		err = comprobarDiffID(h, l.DiffID)
+	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -666,6 +670,71 @@ func unpackCon(ctx context.Context, l Layer, dst string, budget *atomic.Int64, m
 		return fmt.Errorf("unpacking: %w", err)
 	}
 	return nil
+}
+
+// trozoVolcado es cuánto se descomprime antes de pasarlo a escribir. El
+// descompresor da 32 KiB cada vez, y una llamada al sistema por cada uno era
+// buena parte del tiempo de una capa grande.
+const trozoVolcado = 512 << 10
+
+// volcar copia src en w y en h (si no es nil) y devuelve cuánto escribió.
+// Descomprimir, hashear y escribir van a la vez, cada uno en su goroutine y con
+// dos búferes que se turnan: en fila, una capa grande tardaba la suma de las
+// tres. Al volver no queda ninguna en marcha.
+func volcar(w io.Writer, h hash.Hash, src io.Reader) (int64, error) {
+	libres, llenos := make(chan []byte, 2), make(chan []byte, 2)
+	for range cap(libres) {
+		libres <- make([]byte, trozoVolcado)
+	}
+	var escrito int64
+	fin := make(chan error, 1)
+	go func() {
+		var err error
+		hasheado := make(chan struct{}, 1)
+		for b := range llenos {
+			if err == nil {
+				if h != nil {
+					go func() { h.Write(b); hasheado <- struct{}{} }()
+				}
+				var n int
+				n, err = w.Write(b)
+				escrito += int64(n)
+				if h != nil {
+					<-hasheado
+				}
+				if err != nil {
+					fin <- err
+				}
+			}
+			libres <- b[:cap(b)]
+		}
+		close(fin)
+	}()
+	var rerr error
+	for rerr == nil {
+		b := <-libres
+		n := 0
+		for n < len(b) && rerr == nil {
+			var k int
+			k, rerr = src.Read(b[n:])
+			n += k
+		}
+		if n > 0 {
+			llenos <- b[:n]
+		}
+		if len(fin) > 0 {
+			break // no se puede escribir: no se sigue descomprimiendo
+		}
+	}
+	close(llenos)
+	if err := <-fin; err != nil {
+		<-fin // hasta que la goroutine acabe
+		return escrito, err
+	}
+	if rerr == io.EOF {
+		rerr = nil
+	}
+	return escrito, rerr
 }
 
 // errCapaDañada envuelve un fallo del descompresor (un CRC32 de gzip, un
@@ -760,12 +829,20 @@ func (d *diffIDReader) Read(p []byte) (int, error) {
 	n, err := d.r.Read(p)
 	d.h.Write(p[:n])
 	if err == io.EOF {
-		if got := "sha256:" + hex.EncodeToString(d.h.Sum(nil)); got != d.want {
-			err = fmt.Errorf("the layer unpacks to %s, but the config says its diff_id is %s", short(got), d.want)
+		if e := comprobarDiffID(d.h, d.want); e != nil {
+			err = e
 		}
 		d.err = err
 	}
 	return n, err
+}
+
+// comprobarDiffID da un error si lo hasheado en h no es el diff_id want.
+func comprobarDiffID(h hash.Hash, want string) error {
+	if got := "sha256:" + hex.EncodeToString(h.Sum(nil)); got != want {
+		return fmt.Errorf("the layer unpacks to %s, but the config says its diff_id is %s", short(got), want)
+	}
+	return nil
 }
 
 // capaVerificada es una capa descomprimida que comprueba su diff_id al leerla.

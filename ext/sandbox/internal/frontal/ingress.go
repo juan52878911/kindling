@@ -49,6 +49,7 @@ import (
 
 	"github.com/juan52878911/kindling/ext/sandbox/internal/hosts"
 	"github.com/juan52878911/kindling/pkg/api"
+	"github.com/juan52878911/kindling/pkg/lazyre"
 )
 
 // LabelPublico lista los puertos públicos del sandbox como "puerto:caducidad
@@ -72,8 +73,12 @@ const (
 	// vidaAusente es cuánto se recuerda que un id no existe: corto, porque
 	// un sandbox recién reclamado puede aparecer en cualquier momento.
 	vidaAusente    = time.Second
-	plazoListado   = 30 * time.Second
+	plazoLectura   = 30 * time.Second
 	maxCuerpoGuest = 1 << 20
+	// ociosasPorPuerto son las conexiones que se guardan abiertas hacia un
+	// puerto de un sandbox. Con pocas, una ráfaga abre una conexión nueva casi
+	// por petición; el daemon admite 256 túneles por máquina.
+	ociosasPorPuerto = 16
 )
 
 // IngresoOpciones configura la entrada a puertos. Dominio vacío = apagada.
@@ -117,26 +122,27 @@ type ingreso struct {
 	// para cortarlas al revocar el puerto o borrar el sandbox.
 	vivas   map[claveViva]map[uint64]*viva
 	sigViva uint64
-	// epoca sube con cada olvidar: un listado que empezó antes de una
+	// epoca sube con cada olvidar: una lectura que empezó antes de una
 	// invalidación no puede guardarse en la caché (traería lo de antes).
 	epoca uint64
 	// repasando: hay una vuelta de repaso en marcha.
 	repasando bool
-	// ausentes son los ids que un listado reciente no encontró, con hasta
+	// ausentes son los ids que una lectura reciente no encontró, con hasta
 	// cuándo vale esa respuesta: sin ella, cada petición a un subdominio
-	// inventado (también sin credencial) listaba el host entero.
+	// inventado (también sin credencial) preguntaba al host.
 	ausentes map[string]time.Time
-	// vuelos son los listados en curso por host: las peticiones que no
-	// encuentran su entrada en la caché a la vez comparten uno.
+	// vuelos son las lecturas en curso por sandbox: las peticiones que no
+	// encuentran su entrada en la caché a la vez comparten una.
 	vuelos map[string]*vuelo
 }
 
-// vuelo es un listado de un host en curso; fin se cierra al terminar.
+// vuelo es la lectura de un sandbox en curso; fin se cierra al terminar.
 type vuelo struct {
-	fin   chan struct{}
-	epoca uint64
-	ms    []*api.Machine
-	err   error
+	fin    chan struct{}
+	epoca  uint64
+	mc     *api.Machine
+	existe bool
+	err    error
 }
 
 // viva es una petición en curso: cómo cortarla y con qué credencial entró,
@@ -206,7 +212,7 @@ func nuevoIngreso(s *Servidor, o IngresoOpciones) (*ingreso, error) {
 		tr: &http.Transport{
 			DialContext:           (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
 			ResponseHeaderTimeout: o.EsperaCabeceras,
-			MaxIdleConnsPerHost:   4,
+			MaxIdleConnsPerHost:   ociosasPorPuerto,
 			IdleConnTimeout:       30 * time.Second,
 		},
 		cache: map[string]*entrada{}, conns: map[string]int{},
@@ -939,9 +945,12 @@ func (g *ingreso) entrada(ctx context.Context, id string) (*entrada, error) {
 	e := g.cache[id]
 	ausente := time.Now().Before(g.ausentes[id])
 	g.mu.Unlock()
+	var tr *http.Transport
+	var tunel int
 	if e != nil {
 		e.mu.Lock()
 		vivo := time.Now().Before(e.hasta)
+		tr, tunel = e.tr, max(e.tunel, 0)
 		e.mu.Unlock()
 		if vivo {
 			return e, nil
@@ -952,60 +961,65 @@ func (g *ingreso) entrada(ctx context.Context, id string) (*entrada, error) {
 	}
 	nombre, ref, _ := partirID(id)
 	h, ok := g.s.reg.Host(nombre)
-	if !ok {
+	if !ok || !refSimple.MatchString(ref) {
 		return nil, noSandbox(id)
 	}
-	ms, epoca, err := g.listar(ctx, h)
+	v, err := g.leerUnaVez(ctx, id)
 	if err != nil {
 		return nil, deHost(h, err)
 	}
-	for _, mc := range ms {
-		if mc.ID == ref && mc.Labels[LabelTenant] != "" {
-			e := &entrada{h: h, mc: mc, hasta: time.Now().Add(vidaCache), puertos: map[int]int{}}
-			g.mu.Lock()
-			// Si hubo una invalidación mientras se listaba, esto puede ser
-			// de antes de ella: sirve a esta petición (que ya está registrada
-			// y la cortó la invalidación) pero no se guarda.
-			if g.epoca == epoca {
-				if len(g.cache) > 4096 {
-					g.cache = map[string]*entrada{}
-				}
-				g.cache[id] = e
-			}
-			g.mu.Unlock()
-			return e, nil
-		}
-	}
 	g.mu.Lock()
-	if g.epoca == epoca {
-		if len(g.ausentes) > 4096 {
-			g.ausentes = map[string]time.Time{}
+	defer g.mu.Unlock()
+	if !v.existe {
+		if g.epoca == v.epoca {
+			if len(g.ausentes) > 4096 {
+				g.ausentes = map[string]time.Time{}
+			}
+			g.ausentes[id] = time.Now().Add(vidaAusente)
 		}
-		g.ausentes[id] = time.Now().Add(vidaAusente)
+		return nil, noSandbox(id)
 	}
-	g.mu.Unlock()
-	return nil, noSandbox(id)
+	nueva := &entrada{h: h, mc: v.mc, hasta: time.Now().Add(vidaCache), puertos: map[int]int{}}
+	// El transporte del túnel sigue valiendo: es del mismo sandbox. Con uno
+	// nuevo cada vidaCache, las conexiones ociosas del anterior seguían
+	// abiertas hasta caducar. Congelado no: al despertar se marca de nuevo.
+	if v.mc.State == api.StateRunning {
+		nueva.tr, nueva.tunel = tr, tunel
+	}
+	// Si hubo una invalidación mientras se leía, esto puede ser de antes de
+	// ella: sirve a esta petición (que ya está registrada y la cortó la
+	// invalidación) pero no se guarda.
+	if g.epoca == v.epoca {
+		if len(g.cache) > 4096 {
+			g.cache = map[string]*entrada{}
+		}
+		g.cache[id] = nueva
+	}
+	return nueva, nil
 }
 
-// listar lista los sandboxes de h, compartiendo el listado con las demás
-// peticiones que lo piden a la vez. Un listado que empezó antes de la última
-// invalidación (epoca) no se comparte con las que llegan después. Devuelve
-// también la época en que empezó.
-func (g *ingreso) listar(ctx context.Context, h *hosts.Host) ([]*api.Machine, uint64, error) {
+// refSimple son los ids por los que se pregunta al daemon. El del subdominio
+// llega sin credencial y en base32, que puede llevar cualquier byte: sin esto,
+// "a/.." saldría como GET /machines/..
+var refSimple = lazyre.New(`^[A-Za-z0-9_-]+$`)
+
+// leerUnaVez es leer compartiendo la lectura con las demás peticiones que
+// piden el mismo sandbox a la vez. Una que empezó antes de la última
+// invalidación (epoca) no se comparte con las que llegan después.
+func (g *ingreso) leerUnaVez(ctx context.Context, id string) (*vuelo, error) {
 	g.mu.Lock()
-	v := g.vuelos[h.Nombre]
+	v := g.vuelos[id]
 	if v == nil || v.epoca != g.epoca {
 		v = &vuelo{fin: make(chan struct{}), epoca: g.epoca}
-		g.vuelos[h.Nombre] = v
-		// No depende de la petición que lo lanza: otras esperan su
-		// resultado.
-		lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), plazoListado)
+		g.vuelos[id] = v
+		// No depende de la petición que la lanza: otras esperan su resultado.
+		lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), plazoLectura)
 		go func() {
 			defer cancel()
-			v.ms, v.err = h.Cliente.Sandboxes(lctx)
+			v.mc, v.existe, v.err = g.leer(lctx, id)
 			g.mu.Lock()
-			if g.vuelos[h.Nombre] == v {
-				delete(g.vuelos, h.Nombre)
+			if g.vuelos[id] == v {
+				delete(g.vuelos, id)
 			}
 			g.mu.Unlock()
 			close(v.fin)
@@ -1014,9 +1028,9 @@ func (g *ingreso) listar(ctx context.Context, h *hosts.Host) ([]*api.Machine, ui
 	g.mu.Unlock()
 	select {
 	case <-v.fin:
-		return v.ms, v.epoca, v.err
+		return v, v.err
 	case <-ctx.Done():
-		return nil, 0, ctx.Err()
+		return nil, ctx.Err()
 	}
 }
 
@@ -1159,7 +1173,7 @@ func (g *ingreso) transporteTunel(e *entrada) *http.Transport {
 				return h.Cliente.DialTCP(ctx, ref, pn)
 			},
 			ResponseHeaderTimeout: g.o.EsperaCabeceras,
-			MaxIdleConnsPerHost:   4,
+			MaxIdleConnsPerHost:   ociosasPorPuerto,
 			IdleConnTimeout:       30 * time.Second,
 		}
 	}
@@ -1174,7 +1188,8 @@ func (g *ingreso) proxy(w http.ResponseWriter, r *http.Request, e *entrada, id s
 		tr = g.transporteTunel(e)
 	}
 	rp := &httputil.ReverseProxy{
-		Transport: tr,
+		Transport:  tr,
+		BufferPool: buferes,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme = "http"
 			pr.Out.URL.Host = destino
@@ -1202,6 +1217,21 @@ func (g *ingreso) proxy(w http.ResponseWriter, r *http.Request, e *entrada, id s
 	}
 	rp.ServeHTTP(w, r)
 }
+
+// buferes son los de copiar las respuestas: sin ellos, ReverseProxy pide
+// 32 KiB por petición.
+var buferes httputil.BufferPool = &buferesProxy{}
+
+type buferesProxy struct{ p sync.Pool }
+
+func (b *buferesProxy) Get() []byte {
+	if v, ok := b.p.Get().(*[32 << 10]byte); ok {
+		return v[:]
+	}
+	return make([]byte, 32<<10)
+}
+
+func (b *buferesProxy) Put(buf []byte) { b.p.Put((*[32 << 10]byte)(buf)) }
 
 // porGuest es el camino de hosts remotos: POST /machines/{ref}/guest.
 func (g *ingreso) porGuest(w http.ResponseWriter, r *http.Request, e *entrada, puerto int) {

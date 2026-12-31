@@ -14,13 +14,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"log"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/juan52878911/kindling/internal/execflujo"
 	"github.com/juan52878911/kindling/internal/machine"
 	"github.com/juan52878911/kindling/pkg/api"
 )
@@ -288,19 +291,22 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	fl, _ := w.(http.Flusher)
 	enc := json.NewEncoder(w)
+	var linea []byte
 	for ev := range events {
-		if ev.Error != "" {
-			ev = s.explicarCorte(mc.ID, ev)
+		var err error
+		if ev.Stream != "" {
+			linea = execflujo.Escribir(linea[:0], ev.Stream, ev.Data)
+			_, err = w.Write(linea)
+		} else {
+			if ev.Error != "" {
+				ev = s.explicarCorte(mc.ID, ev)
+			}
+			err = enc.Encode(ev)
 		}
-		if enc.Encode(ev) != nil {
+		if err != nil {
 			// Quien llamaba se fue. Al volver, el contexto de la petición se
 			// cancela, se corta la conexión con el invitado y el agente mata el
-			// comando. El lector aún puede tener eventos que mandar: se vacía el
-			// canal para que no se quede bloqueado para siempre.
-			go func() {
-				for range events {
-				}
-			}()
+			// comando.
 			return
 		}
 		if fl != nil {
@@ -418,32 +424,37 @@ const msgCorte = "the guest stopped answering before the command finished"
 // readExecEvents lee el flujo del invitado y lo pasa como eventos ya validados.
 // Garantiza lo que el invitado podría no cumplir: que ningún flujo pase de
 // maxOut, que los flujos se llamen stdout o stderr, y que haya exactamente un
-// evento final (Exit o Error), que es siempre el último.
-func readExecEvents(body io.Reader, maxOut int) <-chan api.ExecEvent {
-	ch := make(chan api.ExecEvent, 16)
-	go func() {
-		defer close(ch)
+// evento final (Exit o Error), que es siempre el último. Los Data de un evento
+// solo valen hasta el siguiente.
+func readExecEvents(body io.Reader, maxOut int) iter.Seq[api.ExecEvent] {
+	return func(yield func(api.ExecEvent) bool) {
 		left := map[string]int{"stdout": maxOut, "stderr": maxOut}
 		truncated := false
+		buf := bufsExec.Get().(*[64 << 10]byte)
+		defer bufsExec.Put(buf)
 		sc := bufio.NewScanner(body)
-		sc.Buffer(make([]byte, 64<<10), 1<<20)
+		sc.Buffer(buf[:], 1<<20)
+		var datos []byte
 		for sc.Scan() {
 			line := bytes.TrimSpace(sc.Bytes())
 			if len(line) == 0 {
 				continue
 			}
 			var ev api.ExecEvent
-			if err := json.Unmarshal(line, &ev); err != nil {
-				ch <- api.ExecEvent{Error: fmt.Sprintf("the guest agent sent an unreadable event: %v", err)}
+			var ok bool
+			if ev.Stream, ev.Data, ok = execflujo.Leer(datos[:0], line); ok {
+				datos = ev.Data
+			} else if err := json.Unmarshal(line, &ev); err != nil {
+				yield(api.ExecEvent{Error: fmt.Sprintf("the guest agent sent an unreadable event: %v", err)})
 				return
 			}
 			switch {
 			case ev.Error != "":
-				ch <- api.ExecEvent{Error: ev.Error}
+				yield(api.ExecEvent{Error: ev.Error})
 				return
 			case ev.Exit != nil:
-				ch <- api.ExecEvent{Exit: ev.Exit, DurationMS: ev.DurationMS,
-					Truncated: ev.Truncated || truncated, TimedOut: ev.TimedOut}
+				yield(api.ExecEvent{Exit: ev.Exit, DurationMS: ev.DurationMS,
+					Truncated: ev.Truncated || truncated, TimedOut: ev.TimedOut})
 				return
 			case ev.Stream == "stdout" || ev.Stream == "stderr":
 				n := left[ev.Stream]
@@ -452,8 +463,8 @@ func readExecEvents(body io.Reader, maxOut int) <-chan api.ExecEvent {
 					truncated = true
 				}
 				left[ev.Stream] = n - len(ev.Data)
-				if len(ev.Data) > 0 {
-					ch <- api.ExecEvent{Stream: ev.Stream, Data: ev.Data}
+				if len(ev.Data) > 0 && !yield(api.ExecEvent{Stream: ev.Stream, Data: ev.Data}) {
+					return
 				}
 			}
 		}
@@ -461,10 +472,13 @@ func readExecEvents(body io.Reader, maxOut int) <-chan api.ExecEvent {
 		if err := sc.Err(); err != nil {
 			msg += ": " + err.Error()
 		}
-		ch <- api.ExecEvent{Error: msg}
-	}()
-	return ch
+		yield(api.ExecEvent{Error: msg})
+	}
 }
+
+// bufsExec son los búferes de línea de readExecEvents: con uno nuevo por
+// comando eran la mitad de la memoria de un exec corto.
+var bufsExec = sync.Pool{New: func() any { return new([64 << 10]byte) }}
 
 // topeSalidaExec es el tope por flujo de un exec: el pedido, salvo con ?wait=1,
 // que lo junta todo en memoria y no pasa de api.ExecWaitMaxOutput.
@@ -476,17 +490,13 @@ func topeSalidaExec(maxOut int, wait bool) int {
 }
 
 // aggregateExec junta el flujo en un resultado (?wait=1).
-func aggregateExec(events <-chan api.ExecEvent) (*api.ExecResult, error) {
+func aggregateExec(events iter.Seq[api.ExecEvent]) (*api.ExecResult, error) {
 	var stdout, stderr bytes.Buffer
 	for ev := range events {
 		switch {
 		case ev.Error != "":
-			for range events {
-			}
 			return nil, errors.New(ev.Error)
 		case ev.Exit != nil:
-			for range events {
-			}
 			return &api.ExecResult{ExitCode: *ev.Exit, Stdout: stdout.Bytes(), Stderr: stderr.Bytes(),
 				DurationMS: ev.DurationMS, Truncated: ev.Truncated, TimedOut: ev.TimedOut}, nil
 		case ev.Stream == "stderr":

@@ -1,6 +1,7 @@
 package telemetria
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -358,5 +359,21 @@ func TestHijackYFlushPasan(t *testing.T) {
 	resp, err := http.Get(srv.URL + "/v1/sandboxes/lab/m1/shell")
 	if err == nil {
 		resp.Body.Close()
+	}
+}
+
+// El handler recibe el cuerpo entero aunque pase de lo que guarda la auditoría.
+func TestCuerpoGrandeLlegaEntero(t *testing.T) {
+	cuerpo := bytes.Repeat([]byte("0123456789"), maxCuerpo/10+100)
+	var visto []byte
+	var ev *Evento
+	h := Medio(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { visto, _ = io.ReadAll(r.Body) }),
+		Config{Observadores: []func(*Evento){func(e *Evento) { ev = e }}})
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", "/v1/sandboxes/lab/m1/exec", bytes.NewReader(cuerpo)))
+	if !bytes.Equal(visto, cuerpo) {
+		t.Errorf("el handler leyó %d bytes de %d, o distintos", len(visto), len(cuerpo))
+	}
+	if !ev.CuerpoCortado || len(ev.Cuerpo) != maxCuerpo {
+		t.Errorf("evento: cortado=%v con %d bytes", ev.CuerpoCortado, len(ev.Cuerpo))
 	}
 }

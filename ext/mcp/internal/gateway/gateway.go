@@ -1015,6 +1015,15 @@ func (g *Gateway) anotarSalud(service string, sano bool, causa string) {
 	}()
 }
 
+// trEnlaces es el transporte hacia los servidores enlazados. El por defecto
+// solo guarda 2 conexiones ociosas por host: con más clientes a la vez, casi
+// cada petición abría una nueva.
+var trEnlaces = func() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.MaxIdleConnsPerHost = 32
+	return t
+}()
+
 // handleLinkProxy reenvía la petición HTTP al servidor MCP externo.
 //
 // El enlace expone la URL completa de su servidor (p. ej. http://host:8080/mcp).
@@ -1030,6 +1039,8 @@ func (g *Gateway) handleLinkProxy(w http.ResponseWriter, r *http.Request, l *mcp
 		return
 	}
 	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.Transport = trEnlaces
+	proxy.BufferPool = scheduler.ProxyBuffers
 	// El destino es una URL de TERCEROS, puesta con `kling mcp link`. Mandarle el
 	// token del gateway seria filtrar la credencial de todo el sistema a un host
 	// que no controlamos.
@@ -1076,6 +1087,10 @@ func newSessionID() string {
 	return hex.EncodeToString(b)
 }
 
+// maxEnlacesViejos es cuánto se usa la última lista de enlaces si el daemon no
+// contesta.
+const maxEnlacesViejos = 5 * time.Minute
+
 // links devuelve los servidores externos registrados, cacheados brevemente: el
 // agregador los consulta en cada resolución de servicio.
 func (g *Gateway) links(ctx context.Context) []*mcp.Link { return g.linksCon(ctx, false) }
@@ -1095,12 +1110,18 @@ func (g *Gateway) linksCon(ctx context.Context, forzar bool) []*mcp.Link {
 	g.linkMu.RUnlock()
 
 	ls, err := mcp.Links(ctx, g.Client())
+	g.linkMu.Lock()
+	defer g.linkMu.Unlock()
 	if err != nil {
+		// Se sigue un rato con la última lista: con nil, un fallo suelto del
+		// daemon hacía desaparecer los servicios enlazados, que no dependen de
+		// él. Con tope, para no servir sin fin un enlace que ya se borró.
+		if time.Since(g.linkAt) < maxEnlacesViejos {
+			return g.linkCache
+		}
 		return nil
 	}
-	g.linkMu.Lock()
 	g.linkCache, g.linkAt = ls, time.Now()
-	g.linkMu.Unlock()
 	return ls
 }
 
