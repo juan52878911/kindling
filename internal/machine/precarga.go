@@ -80,7 +80,9 @@ func precargarTramos(ctx context.Context, path string, ts []tramo) (leidos int64
 		return 0
 	}
 	defer f.Close()
-	buf := make([]byte, precargaTrozo)
+	b := bufsTrozo.Get().(*bufTrozo)
+	defer bufsTrozo.Put(b)
+	buf := b[:]
 	for _, t := range ts {
 		n, seguir := leerFaltan(ctx, f, t, buf)
 		leidos += n

@@ -175,8 +175,8 @@ func precargarParalelo(ctx context.Context, path string, n int) int64 {
 	return leidos
 }
 
-// bytesEnCache dice cuántos bytes de path están en la caché de página, con
-// mincore sobre un mapeo de solo lectura (que no trae nada). 0 si no se sabe.
+// bytesEnCache dice cuántos bytes de path están en la caché de página, sin
+// traer ninguno. 0 si no se sabe.
 func bytesEnCache(path string) int64 {
 	f, err := os.Open(path)
 	if err != nil {
@@ -186,6 +186,9 @@ func bytesEnCache(path string) int64 {
 	fi, err := f.Stat()
 	if err != nil || fi.Size() == 0 || int64(int(fi.Size())) != fi.Size() {
 		return 0
+	}
+	if n, ok := contarEnCache(f, 0, fi.Size()); ok {
+		return min(n*int64(os.Getpagesize()), fi.Size())
 	}
 	var n int64
 	for _, v := range paginasEnCache(f, 0, fi.Size()) {
