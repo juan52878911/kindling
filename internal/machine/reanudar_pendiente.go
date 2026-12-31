@@ -2,6 +2,7 @@ package machine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"sort"
@@ -24,6 +25,9 @@ type reanudacion struct {
 	pid   int       // el VMM que quedó en pausa; si cambia, ya no es esta
 	desde time.Time // primer intento fallido
 	causa string    // por qué falló el volcado y la reanudación
+	// thaw: venía de un thaw que cortó el reinicio del daemon. Su VMM puede no
+	// haber cargado aún, y al despertar le falta el resync.
+	thaw bool
 }
 
 // plazoReanudacion es cuánto se reintenta antes de darla por perdida. Es una
@@ -105,15 +109,42 @@ func (m *Manager) reanudarPendiente(id string) {
 	copia := *live
 	m.mu.Unlock()
 
-	err := invalidarVolcado(m.dir(id))
-	if err == nil {
-		err = fc.New(sock).ConPlazo(plazoReintento).Resume(context.Background())
+	c := fc.New(sock).ConPlazo(plazoReintento)
+	var err error
+	if r.thaw {
+		// Contesta cuando acaba de cargar. Antes no se toca nada: sin saber si
+		// tiene invitado, un rechazo al Resume no dice que esté despierto.
+		var estado string
+		estado, err = c.State(context.Background())
+		switch {
+		case err != nil:
+		case estado == estadoNoArrancado:
+			m.mu.Lock()
+			m.olvidarReanudacionLocked(id)
+			m.mu.Unlock()
+			// Si su volcado conserva el sello, kling thaw lo vuelve a cargar.
+			m.fail(&copia, errors.New("the daemon restarted during its thaw, before its VMM loaded the memory dump"))
+			return
+		case estado != "Paused" && estado != "Running":
+			err = fmt.Errorf("its VMM says it is %q", estado)
+		default:
+			m.olvidarDiffBase(id)
+		}
 	}
 	if err == nil {
-		log.Printf("%s: resumed after a failed freeze", copia.Name)
+		err = invalidarVolcado(m.dir(id))
+	}
+	if err == nil {
+		err = c.Resume(context.Background())
+	}
+	if err == nil {
+		log.Printf("%s: resumed (%s)", copia.Name, r.causa)
 		m.mu.Lock()
 		m.olvidarReanudacionLocked(id)
 		m.mu.Unlock()
+		if r.thaw {
+			m.resyncTrasReconcile([]string{id})
+		}
 		return
 	}
 	if time.Since(r.desde) < plazoReanudacion {
@@ -124,6 +155,18 @@ func (m *Manager) reanudarPendiente(id string) {
 	m.olvidarReanudacionLocked(id)
 	m.mu.Unlock()
 	m.fail(&copia, fmt.Errorf("%s (gave up after %s: %v)", r.causa, plazoReanudacion, err))
+}
+
+// sinReanudar falla si mc espera a que el vigilante la reanude. Pausarla o
+// guardarla acaba en un Resume que no pasa por invalidarVolcado: correría con su
+// volcado aún sellado.
+func (m *Manager) sinReanudar(mc *api.Machine) error {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if _, pendiente := m.reanudaciones[mc.ID]; pendiente {
+		return estadoInvalido("machine %s is paused and the daemon is still trying to resume it; try again in a few seconds", mc.Name)
+	}
+	return nil
 }
 
 // Atascadas son las máquinas que el daemon no ha podido llevar al estado que

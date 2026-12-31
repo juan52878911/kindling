@@ -161,7 +161,7 @@ func escribirRegistro(ctx context.Context, dir string, h cabeceraRegistro, snap,
 // sincronizarRegistro, variable para que un test la haga fallar.
 var sincronizarRegistro = func(f *os.File) error { return f.Sync() }
 
-func sincronizarDir(dir string) error {
+func sincronizarDirectorio(dir string) error {
 	d, err := os.Open(dir)
 	if err != nil {
 		return err

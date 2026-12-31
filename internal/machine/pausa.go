@@ -45,6 +45,9 @@ func (m *Manager) Pause(ctx context.Context, ref string) (*api.Machine, error) {
 	if cur.State != api.StateRunning {
 		return nil, estadoInvalido("only a running machine can be paused (it is %s)", cur.State)
 	}
+	if err := m.sinReanudar(cur); err != nil {
+		return nil, err
+	}
 	// Las carpetas vivas hablan con el invitado: pausado no contestaría y su
 	// sesión caería por keepalive. No merece la pena: se congela o se deja.
 	if hasLiveShares(cur) {

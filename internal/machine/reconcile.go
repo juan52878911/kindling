@@ -161,7 +161,8 @@ func (m *Manager) reconciliarEstado() (resyncPendientes []string, limpieza *limp
 			// readoptable lo reanudó, con el reloj y la entropía del volcado.
 			// Pasa por el resync que el thaw no llegó a hacer, en segundo
 			// plano y tras soltar m.mu (resyncTrasReconcile).
-			if mc.State == api.StateWarm || mc.State == api.StateFailed {
+			// Si aún hay que reanudarla, lo pide quien lo haga (reanudarPendiente).
+			if _, pendiente := m.reanudaciones[mc.ID]; !pendiente && (mc.State == api.StateWarm || mc.State == api.StateFailed) {
 				resyncPendientes = append(resyncPendientes, mc.ID)
 			}
 			// Está viva: se readopta y NO se toca nada suyo.
@@ -698,7 +699,8 @@ func (m *Manager) conPID(id string) bool {
 }
 
 // plazoEstadoVMM es lo que espera reconcile a que cada VMM diga su estado.
-// Uno que no contesta en esto se readopta como siempre: no se sabe más.
+// Uno que no contesta en esto se readopta como siempre: no se sabe más. Si estaba
+// a medio despertar, el vigilante le pregunta hasta que conteste (reanudarPendientes).
 const plazoEstadoVMM = 3 * time.Second
 
 // estadosVMM pregunta a cada VMM vivo en qué estado está su invitado (GET /:
@@ -827,24 +829,35 @@ func (m *Manager) readoptable(mc *api.Machine, pid int, estado string, previa pr
 				mc.Name, shortID(mc.ID), mc.State)
 			return true
 		}
-		// Running con la transición freezing: el planificador no le enruta
-		// nada mientras el vigilante reintenta (reanudarPendientes).
 		log.Printf("reconcile: %s (%s) is paused and resuming it failed (%v): the watcher will retry",
 			mc.Name, shortID(mc.ID), err)
-		if m.reanudaciones == nil {
-			m.reanudaciones = map[string]reanudacion{}
-		}
-		if m.transicion == nil {
-			m.transicion = map[string]string{}
-		}
-		m.reanudaciones[mc.ID] = reanudacion{pid: pid, desde: time.Now(),
-			causa: fmt.Sprintf("the daemon restarted with the machine paused, and resuming it failed: %v", err)}
-		m.transicion[mc.ID] = api.TransitionFreezing
+		m.reanudarLuegoLocked(mc, pid, fmt.Sprintf("the daemon restarted with the machine paused, and resuming it failed: %v", err))
+	case estado == "" && (mc.State == api.StateWarm || mc.State == api.StateFailed):
+		// Un thaw cortado con el VMM aún cargando: puede acabar en pausa, a la
+		// espera de un Resume que el daemon anterior ya no va a mandar.
+		log.Printf("reconcile: %s (%s): its VMM (pid %d) doesn't answer yet, in the middle of a thaw; resuming it when it does",
+			mc.Name, shortID(mc.ID), pid)
+		m.reanudarLuegoLocked(mc, pid, "the daemon restarted during its thaw")
 	case estado == "Running" && mc.State == api.StatePaused:
 		log.Printf("reconcile: %s (%s) is running although its state said paused", mc.Name, shortID(mc.ID))
 		mc.State = api.StateRunning
 	}
 	return true
+}
+
+// reanudarLuegoLocked deja mc para el vigilante (reanudarPendientes), que la
+// reanuda cuando pueda. Running con la transición freezing: el planificador no le
+// enruta nada mientras tanto. Con m.mu.
+func (m *Manager) reanudarLuegoLocked(mc *api.Machine, pid int, causa string) {
+	if m.reanudaciones == nil {
+		m.reanudaciones = map[string]reanudacion{}
+	}
+	if m.transicion == nil {
+		m.transicion = map[string]string{}
+	}
+	m.reanudaciones[mc.ID] = reanudacion{pid: pid, desde: time.Now(), causa: causa,
+		thaw: mc.State == api.StateWarm || mc.State == api.StateFailed}
+	m.transicion[mc.ID] = api.TransitionFreezing
 }
 
 // reintentoCommitSinRespuesta es lo que reconcile reintenta, en total, con un
@@ -1620,6 +1633,8 @@ func (m *Manager) Watch(ctx context.Context, every time.Duration) {
 	// a la primera vuelta del vigilante.
 	m.lanzarVigilante(ctx, func(context.Context) { m.ensureShares() })
 	m.lanzarVigilante(ctx, func(ctx context.Context) { m.watch(ctx, every) })
+	// Las que reconcile dejó por reanudar, sin esperar a la primera vuelta.
+	m.lanzarVigilante(ctx, func(context.Context) { m.reanudarPendientes() })
 	// Los dorados con la firma v1 pasan a la v2, una vez por host (firma.go).
 	m.lanzarVigilante(ctx, m.MigrarFirmas)
 	m.lanzarVigilante(ctx, m.vigilarAlmacen)

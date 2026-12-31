@@ -439,13 +439,13 @@ func TestReconcileReanudaSinTenerElCandado(t *testing.T) {
 // pausa. reconcile la readopta y le manda el resync del thaw, que no llegó a
 // hacerse: si no, seguía con el reloj y la entropía del volcado.
 func TestReconcileThawCortadoPasaPorElResync(t *testing.T) {
-	for i, invitado := range []string{"Running", "Paused"} {
+	for i, invitado := range []string{"Running", "Paused", "mudo"} {
 		t.Run(invitado, func(t *testing.T) {
 			m := newTestManager(t)
 			id := "a7a700000000001" + string(rune('2'+i))
 			congeladaParaThaw(t, m, id, 64)
 			falso, _ := vmmEnPausaTrasReinicio(t, m, id, api.StateWarm)
-			falso.ponerEstado(invitado)
+			falso.ponerEstado(strings.TrimPrefix(invitado, "mudo"))
 			if err := retirarSello(m.dir(id)); err != nil {
 				t.Fatal(err)
 			}
@@ -457,6 +457,13 @@ func TestReconcileThawCortadoPasaPorElResync(t *testing.T) {
 			m.mu.Unlock()
 
 			m.reconcile()
+			if invitado == "mudo" { // acaba de cargar después
+				falso.ponerEstado("Paused")
+				m.mu.Lock()
+				m.socket[id] = falso.Sock
+				m.mu.Unlock()
+				m.reanudarPendientes()
+			}
 
 			if viva := vivaDe(t, m, id); viva.State != api.StateRunning || !readoptada(m, id) {
 				t.Fatalf("estado %s, readoptada %v; quería running readoptada", viva.State, readoptada(m, id))
