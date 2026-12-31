@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -171,6 +172,11 @@ type Manager struct {
 	// sinUnica: aquí no se puede montar un fichero en un VMM ya lanzado, así
 	// que los snapshots por imagen conservan su original (cow_unica.go).
 	sinUnica atomic.Bool
+	// sinMontajes: aquí no se puede montar nada en un VMM ya lanzado; el
+	// almacén entra en la jaula por la tabla del anfitrión (prepararBindsJail).
+	sinMontajes atomic.Bool
+	// ramVolcados es la RAM apartada por los freezes en curso (volcado_ram.go).
+	ramVolcados ramVolcados
 
 	bus  *events.Bus
 	mu   sync.RWMutex
@@ -455,10 +461,12 @@ type Manager struct {
 	pruebasCPU *ganchosCPU
 
 	// impulsos es el impulso de CPU de arranque vigente de cada máquina
-	// (arranque_cpu.go), con su candado: bajo él se registra uno nuevo y se
-	// escribe el techo al deshacerlo. No toma m.mu dentro.
+	// (arranque_cpu.go), id → *impulsoCPU. Bajo impulsosMu se registra uno
+	// nuevo y se escribe el techo al deshacerlo; no toma m.mu dentro. Leerlo no
+	// pide candado: List y get lo hacen con m.mu, y esperar ahí a que alguien
+	// termine de escribir en el cgroup paraba el daemon entero.
 	impulsosMu sync.Mutex
-	impulsos   map[string]*impulsoCPU
+	impulsos   sync.Map
 
 	// vigiasListo numera las vigías de "listo" de cada máquina (listo.go):
 	// una nueva jubila a la anterior. Remove poda la entrada.
@@ -1604,15 +1612,17 @@ func (m *Manager) avisarVMMQueSiguen() {
 func (m *Manager) List() []*api.Machine {
 	m.mu.RLock()
 	out := make([]*api.Machine, 0, len(m.byID))
+	copias := make([]api.Machine, len(m.byID)) // de una vez, y no una a una
 	for _, mc := range m.byID {
 		// DiskBytes viene de la caché: recorrer el directorio de cada máquina
 		// aquí era un walk por máquina en CADA `kling ps`, y encima con el
 		// candado global cogido, así que contar bytes bloqueaba arranques y
 		// congelaciones. Lo refresca el vigilante cada pocos segundos.
-		c := *mc
+		c := &copias[len(out)]
+		*c = *mc
 		c.Transition = m.transicion[mc.ID]
 		c.CPUBoostPct = m.impulsoVigente(c.ID, c.State)
-		out = append(out, &c)
+		out = append(out, c)
 	}
 	m.mu.RUnlock()
 	// Fuera del candado: el estado de las carpetas vivas tiene el suyo.
@@ -2948,7 +2958,12 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	if !ok {
 		return nil, noExiste(ref)
 	}
-	defer m.lock(mc.ID)()
+	soltar, traspasado := m.lock(mc.ID), false
+	defer func() {
+		if !traspasado {
+			soltar()
+		}
+	}()
 	// Con Close en curso no se empieza: su trasCierre escribiría el estado
 	// después del cierre.
 	if m.cerrandose() {
@@ -3047,6 +3062,10 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	// planificador no debe enrutar a una máquina en pausa.
 	quitarTransicion := m.marcarTransicion(mc.ID, api.TransitionFreezing)
 	pendiente := false
+	// Lo último de todo: hasta aquí la limpieza en segundo plano no suelta el
+	// cerrojo de la máquina.
+	apuntada := make(chan struct{})
+	defer close(apuntada)
 	defer func() {
 		if !pendiente {
 			quitarTransicion()
@@ -3122,6 +3141,12 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	// en mem.file — si luego se elimina la máquina warm, esas escrituras
 	// desaparecen sin dejar rastro. Con el overlay también: un stop de la
 	// congelada tira mem.file, y kling start arranca sobre el overlay solo.
+	//
+	// A la vez, la marca de que lo que haya en disco deja de valer hasta el sello
+	// final: si el daemon muere a mitad del volcado, reconcile y Thaw lo sabrán
+	// (volcado.go). Tiene que estar en disco antes de la pausa.
+	var errMarca error
+	esperarMarca := enParalelo(func() { errMarca = volcadoEnCurso(dir) })
 	m.flushVolume(mc, true)
 	traza.paso("flush")
 
@@ -3161,12 +3186,6 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	}
 	traza.paso("apretar")
 
-	// Desde aquí, lo que haya en disco deja de valer hasta el sello final: si el
-	// daemon muere a mitad del volcado, reconcile y Thaw lo sabrán (volcado.go).
-	if err := volcadoEnCurso(dir); err != nil {
-		return nil, fmt.Errorf("marking the freeze as in progress: %w", err)
-	}
-
 	// Desde la pausa, el volcado no se corta con la petición (A5): un Ctrl-C en
 	// `kling freeze` cancelaba ctx con Firecracker o kling-vz aún escribiendo;
 	// el daemon borraba lo escrito, pedía Resume con el plazo de 30 s a un VMM
@@ -3184,6 +3203,14 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 			m.apuntarReanudacion(mc, causa, rerr)
 		}
 	}
+
+	// Con el disco lleno la marca falla, y tiene que ser aquí: el volcado
+	// diferencial pone a cero el mapa de sucias aunque luego no sirva.
+	esperarMarca()
+	if errMarca != nil {
+		return nil, fmt.Errorf("marking the freeze as in progress: %w", errMarca)
+	}
+	traza.paso("marca")
 
 	start := time.Now()
 	if err := c.Pause(ctx); err != nil {
@@ -3203,14 +3230,24 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 		}
 		return nil, err
 	}
+	traza.paso("pausa")
 	// Con plazo propio (lento): el de 30 s del cliente no alcanza para volcar
 	// varios GiB, y cortarlo no para a Firecracker (F-01, ver plazoVolcado).
 	var verr error
 	// Desde aquí el mapa de sucias del VMM ya no cuenta desde ahí.
 	m.memoriaCargada.Delete(mc.ID)
 	var vivos []tramo
+	var ram *volcadoRAM
 	if enDiff {
-		verr = lento.SnapshotDiff(ctx, snapPath, memPath)
+		aSnap, aMem := snapPath, memPath
+		if jailed {
+			if ram = m.abrirVolcadoRAM(mc); ram != nil {
+				defer func() { ram.cerrar(err != nil, m.jailRoot(mc.ID)) }()
+				aSnap, aMem = dirVolcadoRAM+"/snap.file", dirVolcadoRAM+"/"+memDiff
+			}
+			traza.paso("tmpfs")
+		}
+		verr = lento.SnapshotDiff(ctx, aSnap, aMem)
 	} else {
 		if previa != nil {
 			if err := lento.SnapshotDiff(ctx, snapPath, memPath); err != nil {
@@ -3247,9 +3284,9 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 		return nil, err
 	}
 	elapsed := time.Since(start).Milliseconds()
-	traza.paso("pausa+volcado")
+	traza.paso("volcado")
 
-	if jailed {
+	if jailed && ram == nil {
 		// Recuperar el volcado del chroot al dir del host: es donde Thaw y
 		// reconcile lo buscan. Rename dentro del mismo filesystem.
 		// Sin seguir enlaces, y solo si lo que hay es el fichero que escribió
@@ -3278,7 +3315,8 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 		}
 	}
 	var nuevos []tramo
-	if enDiff {
+	conRegistro := ram != nil && diffAlmacen != "" && freezeConRegistro()
+	if enDiff && !conRegistro {
 		// Todo lo escrito desde el dorado, en un solo mem.file
 		// (diff_volcado.go). Si no se puede, la máquina sigue como estaba —
 		// pausada, con su VMM— y se reanuda como tras un volcado fallido; su
@@ -3288,10 +3326,21 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 		if diffAlmacen != "" {
 			acum = m.alm.acumuladoDiff(mc.ID)
 		}
-		if previa != nil {
-			nuevos = tramosConDatos(memPath)
+		var ferr error
+		if ram != nil {
+			snapPath = filepath.Join(dir, "snap.file")
+			nuevo := diffAlmacen
+			if nuevo == "" {
+				nuevo = filepath.Join(dir, memDiff)
+			}
+			nuevos, ferr = ram.recuperar(ctx, m.uidJail(), m.gidJail(), dir, nuevo, acum, mc.DiffBase)
+		} else {
+			if previa != nil {
+				nuevos = tramosConDatos(memPath)
+			}
+			ferr = fusionarDiff(ctx, dir, memPath, acum)
 		}
-		if err := fusionarDiff(ctx, dir, memPath, acum); err != nil {
+		if err := ferr; err != nil {
 			m.borrarVolcadoParcial(mc.ID, false, dir)
 			m.borrarDiffParcialAlmacen(mc.ID)
 			m.borrarAcumuladoDiff(mc.ID, dir)
@@ -3325,65 +3374,13 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 
 	traza.paso("jail+diff")
 
-	// El VMM sigue vivo y en pausa hasta que el volcado está sellado: si el
-	// daemon muere antes, reconcile lo reanuda, y si muere después, la máquina
-	// queda warm (readoptable). Con el VMM ya muerto y el volcado sin sellar se
-	// perdía la RAM.
-	//
-	// Si despertó de un diferencial, mapea mem.full (base + diff) y lo sigue
-	// mapeando por el inodo. Un freeze diferencial ya lo retiró al fundir; uno
-	// completo (tras un commit, con el diff apagado o sin base) lo dejaría ahí,
-	// y son GiB por copia dormida en ext4.
-	_ = os.Remove(filepath.Join(dir, memFull))
-
-	// Firecracker vuelca la memoria entera, pero en una microVM recién arrancada
-	// la mayor parte son páginas a cero. Perforarlas deja el fichero disperso: el
-	// kernel devuelve ceros al leer un agujero, que es exactamente lo que había,
-	// así que la restauración no se entera. Mide ~3x menos en disco.
-	//
-	// Un diferencial NO se perfora: sus ceros son páginas que el invitado puso
-	// a cero, y un hueco diría "como en el dorado" (diff_volcado.go).
-	if !enDiff {
-		if out, err := perforarHuecos(ctx, memPath); err != nil {
-			log.Printf("warning: could not punch holes in %s: %v: %s", memPath, err, out)
-		}
-	}
-	traza.paso("huecos")
-
-	// Va a la vez que la sincronización y el sello: solo lee el volcado, que ya
-	// no cambia, y lo que deja tiene su propia marca. Freeze la espera antes de
-	// volver.
-	esperarSiguiente := enParalelo(func() { m.prepararSiguienteThaw(ctx, mc, dir, memPath, previa, nuevos, enDiff) })
-	// A disco antes del sello. No alarga la pausa: elapsed se midió arriba.
+	var size int64
+	var esperarSiguiente func()
 	var serr error
-	overlay := m.overlayParaLeer(mc.ID)
-	esperarSync := enParalelo(func() { serr = sincronizarVolcado(snapPath, memPath, overlay) })
-
-	size := allocatedBytes(memPath) + allocatedBytes(snapPath)
-
-	// El sello va cuando los ficheros están completos y en su sitio (tras
-	// sacarlos de la jaula y perforarlos): es lo que dice que este volcado vale.
-	// Con el kernel instalado (K2): el Thaw lo compara, igual que runFrom con
-	// el de un dorado. Sin él (no se pudo hashear), el sello vale igual.
-	traza.paso("precarga")
-	kernelSHA, kerr := m.kernelHash()
-	if kerr != nil {
-		log.Printf("warning: %s: could not hash the kernel for the seal: %v", mc.Name, kerr)
-	}
-	traza.paso("hash-kernel")
-	cerrarVolcado(dir)
-	base := ""
-	if enDiff {
-		base = mc.DiffBase
-	}
-	// Sin poder sincronizar no se sella, y un volcado sin sellar NO vale: la
-	// máquina se reanuda, y su siguiente freeze es completo.
-	esperarSync()
-	traza.paso("sync")
-	if serr != nil {
-		serr = fmt.Errorf("syncing the frozen state to disk: %w", serr)
-	} else if serr = sellarVolcado(dir, kernelSHA, m.vmmDe(mc), base, sinAgente); serr != nil {
-		serr = fmt.Errorf("sealing the frozen state: %w", serr)
+	if conRegistro {
+		size, esperarSiguiente, serr = m.asentarConRegistro(ctx, mc, dir, ram, previa, sinAgente, traza)
+	} else {
+		size, esperarSiguiente, serr = m.asentarCongelada(ctx, mc, dir, snapPath, memPath, previa, nuevos, enDiff, sinAgente, traza)
 	}
 	traza.paso("sello")
 	if serr != nil {
@@ -3406,23 +3403,48 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	if mc.PID > 0 {
 		m.apuntarVMMDeCongelado(mc.ID, mc.PID)
 	}
-	if m.killPaused(mc.ID) {
-		m.olvidarVMMDeCongelado(mc.ID)
+	muerto := make(chan struct{})
+	esperarFin := enParalelo(func() {
+		defer close(muerto)
+		if m.killPaused(mc.ID) {
+			m.olvidarVMMDeCongelado(mc.ID)
+		}
+	})
+	// Hecho es con la RAM ya devuelta. Lo que tarda KVM después en deshacer una
+	// VM vacía (~10 ms de períodos de gracia de RCU) y la limpieza van aparte, con
+	// el cerrojo de la máquina puesto: un thaw, un rm o Close las esperan.
+	m.esperarSinMemoria(mc.ID, mc.PID, muerto)
+	select {
+	case <-muerto:
+		esperarFin()
+	default:
 	}
 	traza.paso("vmm")
-	// El chroot del jail ya no sirve: se borra aquí, en segundo plano del
-	// despertar, y no al principio del siguiente thaw (3,3 ms medidos ahí).
-	if jailed {
-		if err := m.borrarJail(mc.ID); err != nil {
-			log.Printf("warning: %v", err)
+	traspasado = true
+	go func() {
+		defer m.repuestoLuego(mc.ID) // con el cerrojo ya suelto
+		defer soltar()
+		defer func() { <-apuntada }()
+		defer func() {
+			if p := recover(); p != nil {
+				log.Printf("freeze %s: panic cleaning up after it: %v\n%s", mc.Name, p, debug.Stack())
+			}
+		}()
+		esperarFin()
+		// El chroot del jail ya no sirve: se borra aquí y no al principio del
+		// siguiente thaw (3,3 ms medidos ahí).
+		if jailed {
+			if err := m.borrarJail(mc.ID); err != nil {
+				log.Printf("warning: %v", err)
+			}
 		}
-	}
-	// La red se queda montada: Thaw la reutiliza (ver red.go), y el vigilante
-	// la desmonta si la máquina pasa mucho tiempo congelada. El cgroup no hace
-	// nada sin proceso; Thaw lo recrea.
-	m.releaseCPU(mc.ID)
-	esperarSiguiente()
-	traza.paso("siguiente-thaw")
+		// La red se queda montada: Thaw la reutiliza (ver red.go), y el vigilante
+		// la desmonta si la máquina pasa mucho tiempo congelada. El cgroup no hace
+		// nada sin proceso; Thaw lo recrea.
+		m.releaseCPU(mc.ID)
+		esperarSiguiente()
+		m.touchDisk(mc.ID)
+	}()
 
 	m.mu.Lock()
 	live := m.byID[mc.ID]
@@ -3466,6 +3488,85 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	}
 	m.bus.Publish(api.Event{Time: now, Type: api.EvFrozen, ID: mc.ID, Name: mc.Name, Message: msg})
 	return &out, nil
+}
+
+// asentarCongelada lleva a disco el volcado de una máquina en pausa y lo sella.
+// Con error no hay sello y la máquina sigue en pausa. esperarSiguiente espera a
+// lo que se deja preparado para el siguiente thaw.
+func (m *Manager) asentarCongelada(ctx context.Context, mc *api.Machine, dir, snapPath, memPath string, previa *memoriaPrevia, nuevos []tramo, enDiff, sinAgente bool, traza *trazaFreeze) (size int64, esperarSiguiente func(), serr error) {
+	// El VMM sigue vivo y en pausa hasta que el volcado está sellado: si el
+	// daemon muere antes, reconcile lo reanuda, y si muere después, la máquina
+	// queda warm (readoptable). Con el VMM ya muerto y el volcado sin sellar se
+	// perdía la RAM.
+	//
+	// Si despertó de un diferencial, mapea mem.full (base + diff) y lo sigue
+	// mapeando por el inodo. Un freeze diferencial ya lo retiró al fundir; uno
+	// completo (tras un commit, con el diff apagado o sin base) lo dejaría ahí,
+	// y son GiB por copia dormida en ext4.
+	_ = os.Remove(filepath.Join(dir, memFull))
+
+	// Firecracker vuelca la memoria entera, pero en una microVM recién arrancada
+	// la mayor parte son páginas a cero. Perforarlas deja el fichero disperso: el
+	// kernel devuelve ceros al leer un agujero, que es exactamente lo que había,
+	// así que la restauración no se entera. Mide ~3x menos en disco.
+	//
+	// Un diferencial NO se perfora: sus ceros son páginas que el invitado puso
+	// a cero, y un hueco diría "como en el dorado" (diff_volcado.go).
+	if !enDiff {
+		if out, err := perforarHuecos(ctx, memPath); err != nil {
+			log.Printf("warning: could not punch holes in %s: %v: %s", memPath, err, out)
+		}
+	}
+	traza.paso("huecos")
+
+	// A disco antes del sello. No alarga la pausa: elapsed se midió arriba.
+	overlay := m.overlayParaLeer(mc.ID)
+	esperarSync := enParalelo(func() { serr = sincronizarVolcado("", memPath, overlay) })
+
+	size = allocatedBytes(memPath) + allocatedBytes(snapPath)
+
+	// El sello va cuando los ficheros están completos y en su sitio (tras
+	// sacarlos de la jaula y perforarlos): es lo que dice que este volcado vale.
+	// Con el kernel instalado (K2): el Thaw lo compara, igual que runFrom con
+	// el de un dorado. Sin él (no se pudo hashear), el sello vale igual.
+	traza.paso("precarga")
+	kernelSHA, kerr := m.kernelHash()
+	if kerr != nil {
+		log.Printf("warning: %s: could not hash the kernel for the seal: %v", mc.Name, kerr)
+	}
+	traza.paso("hash-kernel")
+	cerrarVolcado(dir)
+	base := ""
+	if enDiff {
+		base = mc.DiffBase
+	}
+	// snap.file, con el sello: si sus bloques ya van de camino al disco, el fsync
+	// del sello lleva en su misma transacción el de los dos.
+	empezarEscritura(snapPath)
+	sello, selloErr := prepararSello(dir, kernelSHA, m.vmmDe(mc), base, sinAgente)
+	snapErr := sincronizarVolcado(snapPath, "", "")
+	// Sin poder sincronizar no se sella, y un volcado sin sellar NO vale: la
+	// máquina se reanuda, y su siguiente freeze es completo.
+	esperarSync()
+	traza.paso("sync")
+	esperarSiguiente = func() {}
+	if serr = errors.Join(snapErr, serr); serr != nil {
+		serr = fmt.Errorf("syncing the frozen state to disk: %w", serr)
+		if sello != nil {
+			sello.Descartar()
+		}
+	} else {
+		// Con los datos ya a salvo, y no antes: compiten por el mismo disco. Solo
+		// lee el volcado, que ya no cambia, y lo que deja tiene su propia marca.
+		esperarSiguiente = enParalelo(func() { m.prepararSiguienteThaw(ctx, mc, dir, memPath, previa, nuevos, enDiff) })
+		if selloErr == nil {
+			selloErr = publicarSello(dir, sello)
+		}
+		if selloErr != nil {
+			serr = fmt.Errorf("sealing the frozen state: %w", selloErr)
+		}
+	}
+	return size, esperarSiguiente, serr
 }
 
 // prepararSiguienteThaw deja hecha y en la caché de páginas la memoria que
@@ -3514,6 +3615,9 @@ func (m *Manager) prepararSiguienteThaw(ctx context.Context, mc *api.Machine, di
 			dropCache(full)
 		} else {
 			precargarComo(context.Background(), full, memPath)
+			if tamTramos(nuevos) <= cacheTibiaMaxBytes {
+				precargarTramos(context.Background(), full, nuevos)
+			}
 			if !alDia {
 				precargarEnFondo(context.Background(), full, precargar)
 			}
@@ -4152,7 +4256,10 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 	}
 	vivo := m.vmmVivoDe(mc.ID, append(pistas, mc.PID)...)
 	crono.marca(&crono.p.CheckMS)
-	if vivo > 0 && m.esVMMDeCongelado(mc.ID, vivo) {
+	conRepuesto := vivo > 0 && m.esRepuesto(mc.ID, vivo)
+	if conRepuesto {
+		vivo = 0 // sin invitado: lo toma spawnJailed (vmm_repuesto.go)
+	} else if vivo > 0 && m.esVMMDeCongelado(mc.ID, vivo) {
 		if err := m.thawVMMViejo(mc, vivo); err != nil {
 			return nil, err
 		}
@@ -4213,9 +4320,16 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 	if m.JailerBlocked != "" {
 		return nil, errors.New(m.JailerBlocked)
 	}
+	// El sello que un thaw cortado no llegó a devolver (thaw_sin_correr.go). Si
+	// no se puede, lo dice volcadoValido.
+	_, _ = devolverSinCorrer(dir)
+	// Un freeze que un corte dejó en su registro (volcado_registro.go).
+	if _, err := m.aplicarRegistro(ctx, mc.ID); err != nil {
+		return nil, fmt.Errorf("machine %q can't be thawed: %w", mc.Name, err)
+	}
 	// Un volcado a medias no se carga: fallaría con un error de Firecracker que
 	// no señala a ninguna parte, o peor, arrancaría un invitado corrupto.
-	if err := volcadoValido(dir, mc.FrozenAt); esquema.EsMasNuevo(err) {
+	if err := volcadoValido(dir, mc.FrozenAt); err != nil && !errors.Is(err, errVolcadoIncompleto) {
 		return nil, fmt.Errorf("machine %q can't be thawed: %w", mc.Name, err)
 	} else if err != nil {
 		// Sin volcado no hay RAM que cargar, pero el disco sigue: kling stop
@@ -4401,10 +4515,10 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 	}
 	var enCg bool
 	// esperarSello es el resultado de retirar el sello del volcado (P2), que
-	// corre a la vez que el spawn; intentoCarga, si ya se pidió el
-	// LoadSnapshot (desde ahí, si el sello vuelve lo decide su error).
+	// corre a la vez que el spawn; pudoCorrer, si ya se pidió algo que reanuda
+	// al invitado (desde ahí, si el sello vuelve lo decide su error).
 	var esperarSello func() error
-	var intentoCarga bool
+	var pudoCorrer bool
 
 	// abortar es la única salida de error a partir de aquí.
 	//
@@ -4417,13 +4531,15 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 	// detectaba porque el proceso existe de verdad.
 	abortar := func(err error) (*api.Machine, error) {
 		cortarPrecarga()
-		// Sin cargar nada, el volcado sigue valiendo: si el sello ya se
-		// retiró en paralelo con el spawn, vuelve a su sitio. También si
+		// Si el invitado no ha corrido, el volcado sigue valiendo: si el sello
+		// ya se retiró en paralelo con el spawn, vuelve a su sitio. También si
 		// retirarlo dio error: el rename pudo hacerse y fallar su fsync.
-		if esperarSello != nil && !intentoCarga {
+		if esperarSello != nil && !pudoCorrer {
 			_ = esperarSello()
 			if rerr := restaurarSello(dir); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
 				log.Printf("warning: thaw: %s: couldn't restore the seal of its memory dump: %v", mc.Name, rerr)
+			} else {
+				_ = quitarSinCorrer(dir)
 			}
 		}
 		if pid > 0 {
@@ -4454,9 +4570,13 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 	// rename y un fsync del directorio (un F_FULLFSYNC, ~5 ms en el M4) que
 	// antes iban en serie justo antes de cargar. Se espera antes del
 	// LoadSnapshot: no se carga nada con el sello puesto.
-	selloRetirado := make(chan error, 1)
-	go func() { selloRetirado <- retirarSello(dir) }()
-	esperarSello = sync.OnceValue(func() error { return <-selloRetirado })
+	selloRetirado := make(chan struct{})
+	var errSello error
+	go func() {
+		defer close(selloRetirado)
+		errSello = retirarSelloSinCorrer(dir)
+	}()
+	esperarSello = func() error { <-selloRetirado; return errSello }
 	if m.jailerJailed {
 		// El warm también se descongela dentro de un jail, o el aislamiento se
 		// perdería justo en las descongelaciones —que son la mayoría del ciclo—.
@@ -4523,11 +4643,32 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 	// rename durable (volcadoEnCurso) y, si no se puede, no se carga nada.
 	// Las barreras del host se comprobaron en paralelo: aquí se espera su
 	// resultado, antes de cargar y reanudar al invitado.
-	if err := esperarHost(); err != nil {
-		return abortar(err)
+	antesDeCorrer := func() error {
+		if err := esperarHost(); err != nil {
+			return err
+		}
+		if err := esperarSello(); err != nil {
+			return fmt.Errorf("machine %q can't be thawed: couldn't retire the seal of its memory dump before loading it (is the disk full?): %w", mc.Name, err)
+		}
+		return nil
 	}
-	if err := esperarSello(); err != nil {
-		return abortar(fmt.Errorf("machine %q can't be thawed: couldn't retire the seal of its memory dump before loading it (is the disk full?): %w", mc.Name, err))
+	// Si el sello aún no está retirado (el disco va lento, o un repuesto se
+	// ahorró el arranque que tapaba su fsync), se carga en pausa y se espera
+	// después, ya sin el turno de la puerta: los pocos que caben en ella hacían
+	// esperar a todos los demás.
+	enPausa := false
+	if cargaEnPausa {
+		select {
+		case <-selloRetirado:
+		default:
+			enPausa = true
+		}
+	}
+	if !enPausa {
+		if err := antesDeCorrer(); err != nil {
+			return abortar(err)
+		}
+		crono.marca(&crono.p.WaitMS)
 	}
 	if descomp != nil {
 		if err := descomp.esperar(); err != nil {
@@ -4538,25 +4679,57 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 		crono.marca(&crono.p.MemoryMS)
 	}
 	// macOS: las rutas del daemon, para que el VMM no abra las del snap.file
-	// (reapuntar.go). En Linux, nil. Antes de intentoCarga: un fallo aquí no
+	// (reapuntar.go). En Linux, nil. Antes de pudoCorrer: un fallo aquí no
 	// ha cargado nada.
 	rp, err := m.reapuntarDe(ctx, c, pid, func() (*fc.Repoint, error) { return m.rutasDelThaw(mc) })
 	if err != nil {
 		return abortar(err)
 	}
-	intentoCarga = true
+	// dejarCorrer va justo antes de pedir al VMM que el invitado corra. Lo que
+	// se le pide después no lleva el plazo de quien pidió el thaw: cortarlo a
+	// medias dejaba sin saber si corrió, y la memoria del freeze se perdía.
+	ctxCorrer := ctx
+	dejarCorrer := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := quitarSinCorrer(dir); err != nil {
+			return fmt.Errorf("machine %q can't be thawed: %w", mc.Name, err)
+		}
+		pudoCorrer, ctxCorrer = true, context.WithoutCancel(ctx)
+		return nil
+	}
+	if !enPausa {
+		if err := dejarCorrer(); err != nil {
+			return abortar(err)
+		}
+	}
 	start := time.Now()
 	// Con seguimiento: el siguiente freeze vuelca solo lo escrito desde ahora y
 	// lo funde con el diff que ya hay, o arma con ello el volcado completo.
 	seguir := base != "" || congelarEnDiff()
-	if err := c.ConPlazo(plazoVolcado(max(mc.MemMiB, mc.MemMaxMiB))).LoadSnapshotRepoint(ctx, snapPath, memPath, true, seguir, rp); err != nil {
+	err = c.ConPlazo(plazoVolcado(max(mc.MemMiB, mc.MemMaxMiB))).LoadSnapshotRepoint(ctxCorrer, snapPath, memPath, !enPausa, seguir, rp)
+	if err == nil && enPausa {
+		crono.marca(&crono.p.LoadMS)
+		release()
+		if err := antesDeCorrer(); err != nil {
+			return abortar(err)
+		}
+		crono.marca(&crono.p.WaitMS)
+		if err := dejarCorrer(); err != nil {
+			return abortar(err)
+		}
+		err = c.Resume(ctxCorrer)
+	}
+	if err != nil {
 		// Un 507 de kling-hv (sin cupo de VMs) es falta de capacidad.
 		err = sinCapacidadVMM(err)
 		// Si el VMM contestó con un error, no cargó: el invitado no corrió y el
 		// volcado sigue describiendo su disco, así que recupera su sello. Sin
 		// respuesta (un plazo, el socket cortado) no se sabe si reanudó y se
-		// queda sin sello: falla cerrado.
-		if errorDelVMM(err) {
+		// queda sin sello: falla cerrado. (Si no llegó a pedirse, lo devuelve
+		// abortar.)
+		if pudoCorrer && errorDelVMM(err) {
 			if rerr := restaurarSello(dir); rerr != nil {
 				log.Printf("warning: thaw: %s: couldn't restore the seal of its memory dump after a failed load: %v", mc.Name, rerr)
 			}
@@ -5131,6 +5304,7 @@ func (m *Manager) killMachine(id string, flush, conservaDisco bool) (murio bool)
 		// tiene PID 0 aunque su VMM siga ahí. Darlo por muerto dejaba que el
 		// Start de después lanzase otro sobre el mismo overlay.
 		m.stopShares(id)
+		m.descartarRepuesto(id)
 		return m.matarVMMDeCongelado(id)
 	}
 	pid := mc.PID

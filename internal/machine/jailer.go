@@ -33,6 +33,7 @@ package machine
 // un mem.file de 256 MiB por restauración destruiría justo eso.
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -42,6 +43,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	knet "github.com/juan52878911/kindling/internal/net"
 )
@@ -319,6 +321,10 @@ func (m *Manager) jailerArgv(id string, netnsPath string) ([]string, error) {
 	return argv, nil
 }
 
+// errSinMontajes es que este host no deja montar en un VMM ya lanzado, aunque
+// montajesPropios dijera que su kernel sabe: hay que lanzar otro.
+var errSinMontajes = errors.New("this host can't mount into a running VMM")
+
 // spawnJailed lanza Firecracker dentro de un jail y devuelve su PID y el socket
 // del anfitrión por el que se le habla.
 //
@@ -333,12 +339,30 @@ func (m *Manager) jailerArgv(id string, netnsPath string) ([]string, error) {
 // VMM recién lanzado se mata.
 func (m *Manager) spawnJailed(id string, n *knet.Net, cg *os.File, poblar func() error) (int, string, bool, error) {
 	if v := m.tomarVMMEspera(id, n); v != nil {
-		if err := poblar(); err != nil {
-			_ = syscall.Kill(v.pid, syscall.SIGKILL)
+		err := poblar()
+		if err == nil && v.deThaw {
+			err = m.montarAlmacenEnVMM(id, v.pid)
+		}
+		if err == nil {
+			return v.pid, v.sock, v.enCg && cg != nil, nil
+		}
+		_ = syscall.Kill(v.pid, syscall.SIGKILL)
+		if !errors.Is(err, errSinMontajes) || !waitGone(v.pid, 2*time.Second) {
 			return 0, "", false, err
 		}
-		return v.pid, v.sock, v.enCg && cg != nil, nil
 	}
+	pid, sock, enCg, err := m.lanzarEnjaulado(id, n, cg, consolaVMM, true, poblar)
+	if errors.Is(err, errSinMontajes) {
+		// La primera vez que se sabe: otro, con el almacén montado en el host.
+		return m.lanzarEnjaulado(id, n, cg, consolaVMM, true, poblar)
+	}
+	return pid, sock, enCg, err
+}
+
+// lanzarEnjaulado es spawnJailed lanzando siempre un VMM nuevo. consola es el
+// fichero del directorio de la máquina que recibe su salida; con almacen, su
+// directorio del almacén entra también en la jaula (sin él, lo monta quien llame).
+func (m *Manager) lanzarEnjaulado(id string, n *knet.Net, cg *os.File, consola string, almacen bool, poblar func() error) (int, string, bool, error) {
 	// jailer canonicaliza --chroot-base-dir antes de nada, así que tiene que
 	// existir. Si no se crea aquí, el primero en crearlo era el propio jailer
 	// (al hacer firecracker/<id>), y el segundo de dos arranques a la vez en
@@ -355,11 +379,15 @@ func (m *Manager) spawnJailed(id string, n *knet.Net, cg *os.File, poblar func()
 	}
 	// El overlay en el almacén de discos entra al jail por bind, y tiene que
 	// estar montado antes de que jailer haga su chroot (ver prepararBindsJail).
-	if err := m.prepararBindsJail(id); err != nil {
+	despues, err := m.prepararBindsJail(id)
+	if err != nil {
 		return 0, "", false, err
 	}
+	if !almacen && m.sinMontajes.Load() {
+		return 0, "", false, errSinMontajes
+	}
 
-	logf, err := abrirConsola(m.dir(id))
+	logf, err := abrirConsolaEn(m.dir(id), consola)
 	if err != nil {
 		return 0, "", false, err
 	}
@@ -394,8 +422,15 @@ func (m *Manager) spawnJailed(id string, n *knet.Net, cg *os.File, poblar func()
 	if err != nil {
 		return 0, "", false, err
 	}
+	if errPoblar == nil && almacen && despues {
+		// jailer apunta el pid con el hijo ya encerrado.
+		errPoblar = m.montarAlmacenEnVMM(id, pid)
+	}
 	if errPoblar != nil {
 		_ = syscall.Kill(pid, syscall.SIGKILL)
+		if errors.Is(errPoblar, errSinMontajes) {
+			waitGone(pid, 2*time.Second) // se lanza otro en el mismo sitio
+		}
 		return 0, "", false, errPoblar
 	}
 	if !vigilarSalida(pid, func() { m.vmmTermino(id, detalleEnjaulado) }) {

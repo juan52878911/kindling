@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -207,8 +208,8 @@ func TestCommitDevuelveLosVolumenesSiFallaLaPausa(t *testing.T) {
 		t.Fatal("Commit con la pausa rota no devolvió error")
 	}
 	got := ops()
-	if len(got) != 2 || got[0] != "release" || got[1] != "acquire" {
-		t.Fatalf("operaciones de volumen = %v, quería [release acquire]", got)
+	if !slices.Equal(got, []string{"release", "sync", "acquire"}) {
+		t.Fatalf("operaciones de volumen = %v, quería [release sync acquire]", got)
 	}
 	if len(falso.llamadasA(http.MethodPut, "/snapshot/create")) != 0 {
 		t.Error("con la pausa fallida se pidió igualmente el volcado")

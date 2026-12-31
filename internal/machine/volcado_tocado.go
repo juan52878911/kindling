@@ -207,17 +207,25 @@ func tramosConDatos(ruta string) []tramo {
 		return nil
 	}
 	defer f.Close()
+	ts, err := tramosDe(f)
+	if err != nil {
+		return nil
+	}
+	return ts
+}
+
+func tramosDe(f *os.File) ([]tramo, error) {
 	ts := []tramo{}
 	for off := int64(0); ; {
 		data, err := f.Seek(off, seekData)
 		if errors.Is(err, syscall.ENXIO) {
-			return ts
+			return ts, nil
 		}
 		if err != nil {
-			return nil
+			return nil, err
 		}
 		if off, err = f.Seek(data, seekHole); err != nil {
-			return nil
+			return nil, err
 		}
 		ts = append(ts, tramo{data, off})
 	}

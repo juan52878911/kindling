@@ -64,11 +64,19 @@ func (p *proceso) escribir(stream string, b []byte) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	// Lo pequeño se añade al último trozo: con uno por escritura, un programa
+	// que escribe byte a byte gastaba decenas de veces lo que guarda el anillo,
+	// y leer lo recorría entero en cada aviso. Quien ya leyó ese trozo tiene su
+	// propia longitud: lo que se le añade va detrás.
+	if u := len(p.ring) - 1; u >= 0 && p.ring[u].stream == stream {
+		n := max(min(len(b), chunkSize-len(p.ring[u].data)), 0)
+		p.ring[u].data = append(p.ring[u].data, b[:n]...)
+		p.total += int64(n)
+		p.ringSize += n
+		b = b[n:]
+	}
 	for len(b) > 0 {
-		n := len(b)
-		if n > chunkSize {
-			n = chunkSize
-		}
+		n := min(len(b), chunkSize)
 		p.ring = append(p.ring, procChunk{off: p.total, stream: stream, data: append([]byte(nil), b[:n]...)})
 		p.total += int64(n)
 		p.ringSize += n
@@ -593,6 +601,7 @@ func salidaProceso(w http.ResponseWriter, r *http.Request, p *proceso) {
 	beat := time.NewTicker(latidoSalida)
 	defer beat.Stop()
 	for {
+		ultimo := time.Now()
 		chunks, next, dropped, fin, ch := p.leer(offset)
 		for i, c := range chunks {
 			ev := api.ProcessEvent{Stream: c.stream, Data: c.data, Offset: c.off + int64(len(c.data))}
@@ -619,6 +628,11 @@ func salidaProceso(w http.ResponseWriter, r *http.Request, p *proceso) {
 		}
 		select {
 		case <-ch:
+			// Lo que llega pegado al envío anterior espera a juntarse, como en
+			// emitter.salida.
+			if falta := pausaEntreEnvios - time.Since(ultimo); falta > 0 {
+				time.Sleep(falta)
+			}
 		case <-beat.C:
 			if !emit(api.ProcessEvent{Offset: offset}) {
 				return

@@ -39,7 +39,9 @@ func (m *Manager) detectarCoW(cfg CoWConfig) (string, string) {
 	return cowModoCopy, "the data root is not APFS: copying overlays"
 }
 
-func (m *Manager) prepararBindsJail(id string) error { return nil }
+func (m *Manager) prepararBindsJail(id string) (bool, error) { return false, nil }
+
+func (m *Manager) montarAlmacenEnVMM(string, int) error { return nil }
 
 func (m *Manager) borrarJail(id string) error {
 	return os.RemoveAll(filepath.Join(m.jailBase(), "firecracker", id))

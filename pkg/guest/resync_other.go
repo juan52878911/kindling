@@ -14,3 +14,5 @@ var errResyncOS = errors.New("resync only works inside a Linux guest")
 
 func setClockOS(time.Time) error  { return errResyncOS }
 func mixEntropyOS(b []byte) error { return errResyncOS }
+
+func ficheroGeneracion() string { return generationFile }

@@ -56,6 +56,10 @@ func (m *Manager) Ajustes() map[string]string {
 	if ok, _ := snapshotsImagenActivos(); !ok {
 		imgSnaps = "off"
 	}
+	repuestos := "off"
+	if n := topeRepuestos(); n > 0 {
+		repuestos = strconv.Itoa(n)
+	}
 	return map[string]string{
 		"KLING_MIN_FREE_DISK_MIB":     strconv.FormatInt(minFreeDiskMiB(), 10),
 		"KLING_MAX_DISK_MIB":          strconv.Itoa(maxDiskMiB()),
@@ -81,6 +85,7 @@ func (m *Manager) Ajustes() map[string]string {
 		"KLING_COMPRESS_FROZEN_AFTER": comprimir,
 		"KLING_COW_STORE_GIB":         cowGiB,
 		"KLING_IMAGE_SNAPSHOTS":       imgSnaps,
+		"KLING_THAW_SPARE":            repuestos,
 		"KLING_IMAGE_SNAPSHOT_MIB":    strconv.FormatInt(topeSnapshotsImagen()>>20, 10),
 		"e2fs_confinement":            confinamientoE2fs(),
 		"cow":                         cow,

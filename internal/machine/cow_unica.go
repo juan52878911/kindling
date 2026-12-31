@@ -83,7 +83,9 @@ func descomprimirDespertar(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
-	buf := make([]byte, 1<<20)
+	b := bufsTrozo.Get().(*bufTrozo)
+	defer bufsTrozo.Put(b)
+	buf := b[:]
 	for _, z := range zonasDespertar {
 		off, hasta := z.limites(fi.Size())
 		for off < hasta {
@@ -133,7 +135,7 @@ func (m *Manager) unicaCopia(ctx context.Context, name string) error {
 		return err
 	}
 	espejo := filepath.Join(m.alm.dirBases(name), claveBase(fi)+sufijoBaseMemoria)
-	fd, err := abrirMontaje(espejo)
+	fd, err := abrirMontaje(espejo, mountAttrRDONLY)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			m.sinUnica.Store(true)
@@ -184,7 +186,7 @@ func (m *Manager) montarUnica(id string, pid int, espejo string) error {
 	if espejo == "" {
 		return nil
 	}
-	if err := montarEnVMM(pid, m.jailRoot(id), espejo); err != nil {
+	if err := montarEnVMM(pid, m.jailRoot(id), espejo, mountAttrRDONLY); err != nil {
 		// Los próximos snapshots conservan su original.
 		if !errors.Is(err, os.ErrNotExist) {
 			m.sinUnica.Store(true)
@@ -194,8 +196,8 @@ func (m *Manager) montarUnica(id string, pid int, espejo string) error {
 	return nil
 }
 
-// abrirMontaje da un montaje suelto, de solo lectura, del fichero ruta.
-func abrirMontaje(ruta string) (int, error) {
+// abrirMontaje da un montaje suelto de ruta, con atributos de más.
+func abrirMontaje(ruta string, atributos uint64) (int, error) {
 	p, err := syscall.BytePtrFromString(ruta)
 	if err != nil {
 		return -1, err
@@ -206,7 +208,7 @@ func abrirMontaje(ruta string) (int, error) {
 		return -1, fmt.Errorf("open_tree: %w", e)
 	}
 	vacio := [1]byte{}
-	at := atributosMontaje{poner: mountAttrRDONLY | mountAttrNOSUID | mountAttrNODEV | mountAttrNOEXEC}
+	at := atributosMontaje{poner: atributos | mountAttrNOSUID | mountAttrNODEV | mountAttrNOEXEC}
 	if _, _, e := syscall.Syscall6(sysMountSetattr, fd, uintptr(unsafe.Pointer(&vacio)), atEmptyPath,
 		uintptr(unsafe.Pointer(&at)), unsafe.Sizeof(at), 0); e != 0 {
 		_ = syscall.Close(int(fd))
@@ -217,24 +219,43 @@ func abrirMontaje(ruta string) (int, error) {
 
 // montarEnVMM monta ruta, en esa misma ruta, en el espacio de montajes de pid,
 // cuya raíz tiene que ser ya jaula.
-func montarEnVMM(pid int, jaula, ruta string) error {
-	if sysSetns == 0 {
-		return errors.New("setns is not known on this architecture")
-	}
-	fd, err := abrirMontaje(ruta)
+func montarEnVMM(pid int, jaula, ruta string, atributos uint64) error {
+	fd, err := abrirMontaje(ruta, atributos)
 	if err != nil {
 		return err
 	}
 	defer syscall.Close(fd)
+	return moverMontajeAVMM(fd, pid, jaula, ruta)
+}
+
+// moverMontajeAVMM pone el montaje suelto fd en ruta, dentro de la jaula de pid.
+func moverMontajeAVMM(fd, pid int, jaula, ruta string) error {
+	p, err := syscall.BytePtrFromString(ruta)
+	if err != nil {
+		return err
+	}
+	return enMontajesDelVMM(pid, jaula, func() error {
+		vacio := [1]byte{}
+		fdcwd := atFDCWD
+		if _, _, e := syscall.RawSyscall6(sysMoveMount, uintptr(fd), uintptr(unsafe.Pointer(&vacio)),
+			uintptr(fdcwd), uintptr(unsafe.Pointer(p)), moveMountFEmpty, 0); e != 0 {
+			return fmt.Errorf("move_mount: %w", e)
+		}
+		return nil
+	})
+}
+
+// enMontajesDelVMM ejecuta f en el espacio de montajes de pid, cuya raíz tiene
+// que ser ya jaula.
+func enMontajesDelVMM(pid int, jaula string, f func() error) error {
+	if sysSetns == 0 {
+		return errors.New("setns is not known on this architecture")
+	}
 	ns, err := syscall.Open(filepath.Join("/proc", strconv.Itoa(pid), "ns/mnt"), syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		return err
 	}
 	defer syscall.Close(ns)
-	p, err := syscall.BytePtrFromString(ruta)
-	if err != nil {
-		return err
-	}
 	var suya, raiz syscall.Stat_t
 	if err := syscall.Stat(jaula, &suya); err != nil {
 		return err
@@ -249,13 +270,7 @@ func montarEnVMM(pid int, jaula, ruta string) error {
 		if err := syscall.Stat("/", &raiz); err != nil || raiz.Dev != suya.Dev || raiz.Ino != suya.Ino {
 			return errors.New("the VMM is not inside its jail")
 		}
-		vacio := [1]byte{}
-		fdcwd := atFDCWD
-		if _, _, e := syscall.RawSyscall6(sysMoveMount, uintptr(fd), uintptr(unsafe.Pointer(&vacio)),
-			uintptr(fdcwd), uintptr(unsafe.Pointer(p)), moveMountFEmpty, 0); e != 0 {
-			return fmt.Errorf("move_mount: %w", e)
-		}
-		return nil
+		return f()
 	})
 }
 

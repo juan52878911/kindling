@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"slices"
+	"sync"
 	"sync/atomic"
 )
 
@@ -34,6 +35,13 @@ func precargar(ctx context.Context, path string) int64 {
 	return precargarComo(ctx, path, path)
 }
 
+// bufTrozo es por dónde pasan los volcados al copiarlos o leerlos por delante.
+// Se reutilizan: un freeze pedía cuatro, y esos 4 MiB eran una vuelta entera del
+// recolector de basura cada vez.
+type bufTrozo [precargaTrozo]byte
+
+var bufsTrozo = sync.Pool{New: func() any { return new(bufTrozo) }}
+
 // precargarComo trae a la caché los tramos de path que en mapa son datos.
 func precargarComo(ctx context.Context, path, mapa string) int64 {
 	g, err := os.Open(mapa)
@@ -51,7 +59,9 @@ func precargarComo(ctx context.Context, path, mapa string) int64 {
 		return 0
 	}
 	size := fi.Size()
-	buf := make([]byte, precargaTrozo)
+	b := bufsTrozo.Get().(*bufTrozo)
+	defer bufsTrozo.Put(b)
+	buf := b[:]
 	var leidos int64
 	for off := int64(0); off < size; {
 		data, err := g.Seek(off, seekData)
@@ -62,18 +72,49 @@ func precargarComo(ctx context.Context, path, mapa string) int64 {
 		if err != nil {
 			hole = size
 		}
-		for p := data; p < hole; p += precargaVentana {
-			for _, t := range faltanEnCache(f, p, min(p+precargaVentana, hole)) {
-				n, seguir := leerTramo(ctx, f, t, buf)
-				leidos += n
-				if !seguir {
-					return leidos
-				}
-			}
+		n, seguir := leerFaltan(ctx, f, tramo{data, hole}, buf)
+		leidos += n
+		if !seguir {
+			return leidos
 		}
 		off = hole
 	}
 	return leidos
+}
+
+// precargarTramos trae a la caché ts de path, huecos incluidos: son páginas a
+// cero que el invitado devolvió y que volverá a pedir en cuanto lance algo.
+func precargarTramos(ctx context.Context, path string, ts []tramo) (leidos int64) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	b := bufsTrozo.Get().(*bufTrozo)
+	defer bufsTrozo.Put(b)
+	buf := b[:]
+	for _, t := range ts {
+		n, seguir := leerFaltan(ctx, f, t, buf)
+		leidos += n
+		if !seguir {
+			break
+		}
+	}
+	return leidos
+}
+
+// leerFaltan lee lo de t que no esté ya en la caché; false si hay que parar.
+func leerFaltan(ctx context.Context, f *os.File, t tramo, buf []byte) (leidos int64, seguir bool) {
+	for p := t.ini; p < t.fin; p += precargaVentana {
+		for _, falta := range faltanEnCache(f, p, min(p+precargaVentana, t.fin)) {
+			n, seguir := leerTramo(ctx, f, falta, buf)
+			leidos += n
+			if !seguir {
+				return leidos, false
+			}
+		}
+	}
+	return leidos, true
 }
 
 // faltanEnCache son los tramos de f, dentro de [ini, fin), que no están en la
@@ -82,6 +123,16 @@ func precargarComo(ctx context.Context, path, mapa string) int64 {
 func faltanEnCache(f *os.File, ini, fin int64) (faltan []tramo) {
 	pag := int64(os.Getpagesize())
 	ini -= ini % pag
+	if ini >= fin {
+		return nil
+	}
+	// Casi siempre está todo o no hay nada, y saberlo es mucho más barato que
+	// preguntar página a página.
+	if n, ok := contarEnCache(f, ini, fin); ok && n == (fin-ini+pag-1)/pag {
+		return nil
+	} else if ok && n == 0 {
+		return []tramo{{ini, fin}}
+	}
 	vec := paginasEnCache(f, ini, fin)
 	if vec == nil {
 		return []tramo{{ini, fin}}

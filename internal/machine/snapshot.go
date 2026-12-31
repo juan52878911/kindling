@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -477,6 +478,9 @@ func (m *Manager) commit(ctx context.Context, ref, name string, replace bool, co
 			log.Printf("commit %s: the guest handed back ~%d MiB before the dump", mc.Name, n)
 		}
 		apreton = time.Since(t0)
+		// Y que escriba lo que tenga pendiente: si no, va en la memoria del
+		// dorado y cada copia lo escribe otra vez en su disco al congelarse.
+		m.flushVolume(mc, true)
 
 		pausaPedida = true
 		if err := c.Pause(ctx); err != nil {
@@ -616,6 +620,10 @@ func (m *Manager) commit(ctx context.Context, ref, name string, replace bool, co
 		if err := armarMemoria(limpio, previa.f, vivos, diff, memPath); err != nil {
 			return nil, fmt.Errorf("putting the memory together: %w", err)
 		}
+		// De camino al disco mientras se calcula su digest: el fsync de abajo
+		// espera a lo que quede. Aparte: con la cola del disco llena, bloquea.
+		esperarEscritura := enParalelo(func() { empezarEscritura(memPath) })
+		defer esperarEscritura()
 		t.marca("assemble")
 	}
 	// Un dorado perfora y hashea su memoria en un solo pase (paseUnico,
@@ -642,11 +650,14 @@ func (m *Manager) commit(ctx context.Context, ref, name string, replace bool, co
 	// durable y sin esto, tras un corte, daba por bueno un volcado que seguía
 	// en la caché. El temporal de un fork no: se restaura en esta llamada y
 	// barrerForks lo recoge si el daemon muere (como su digest, más abajo).
+	// Los digests, a la vez: los ficheros ya no cambian.
+	esperarSync := func() error { return nil }
 	if !deFork {
-		if err := sincronizarVolcado(snapPath, memPath, goldOverlay); err != nil {
-			return nil, err
-		}
-		t.marca("sync")
+		var serr error
+		fin := enParalelo(func() { serr = sincronizarVolcado(snapPath, memPath, goldOverlay) })
+		esperarSync = sync.OnceValue(func() error { fin(); return serr })
+		// También si falla un digest: la limpieza borra esos ficheros.
+		defer func() { _ = esperarSync() }()
 	}
 
 	// Digests de integridad del rootfs dorado y del volcado de estado.
@@ -695,6 +706,10 @@ func (m *Manager) commit(ctx context.Context, ref, name string, replace bool, co
 		return nil, fmt.Errorf("computing digest of the kernel: %w", err)
 	}
 	t.marca("digest")
+	if err := esperarSync(); err != nil {
+		return nil, err
+	}
+	t.marca("sync")
 	// F2: si la plantilla arrancó en frío (mc.From == ""), este binario ya le
 	// puso `ipv6.disable=1` en la línea de arranque (knet.BootArg), así que su
 	// kernel congelado no lo tiene cargado. Si en cambio es una instancia de

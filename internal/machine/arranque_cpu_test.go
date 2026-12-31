@@ -507,6 +507,42 @@ func TestImpulsoNuevoJubilaAlAnterior(t *testing.T) {
 	}
 }
 
+// Un cgroup que tarda en aceptar el techo no para los listados ni a quien busca
+// una máquina, y hasta que lo acepta el impulso se sigue viendo.
+func TestBajarElImpulsoNoParaLosListados(t *testing.T) {
+	m, _, _ := managerConCgroupFalso(t)
+	id := "a2c00012000000000"
+	addConIP(m, id)
+	m.mu.Lock()
+	m.byID[id].State = api.StateRunning
+	m.mu.Unlock()
+	escribiendo, seguir := make(chan struct{}), make(chan struct{})
+	m.pruebasCPU.escribir = func(string, int) error { close(escribiendo); <-seguir; return nil }
+
+	i := m.nuevoImpulso(id, 50, 2, false)
+	bajado := make(chan struct{})
+	go func() { defer close(bajado); i.bajar("ready probe passed") }()
+	<-escribiendo
+	visto := make(chan [2]int, 1)
+	go func() {
+		mc, _ := m.get(id)
+		visto <- [2]int{m.List()[0].CPUBoostPct, mc.CPUBoostPct}
+	}()
+	select {
+	case v := <-visto:
+		if v != [2]int{200, 200} {
+			t.Errorf("con el techo a medio bajar se ve %v, quería 200", v)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("List y get esperan a que se escriba cpu.max")
+	}
+	close(seguir)
+	<-bajado
+	if got := m.impulsoVigente(id, api.StateRunning); got != 0 {
+		t.Errorf("impulso vigente = %d tras bajarlo", got)
+	}
+}
+
 // La forma de Thaw y runFrom: el VMM nace en su cgroup con el techo de
 // arranque; si la memoria ya trae el "listo" (lo normal), baja en el acto, sin
 // goroutine; el defer ya no escribe nada más.

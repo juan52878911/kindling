@@ -293,7 +293,7 @@ func (m *Manager) start(ctx context.Context, ref string, envKV []string) (*api.M
 			m.desmontarRed(netcfg, mc.ID)
 		}
 		m.releaseCPU(mc.ID)
-		conVolcado := eraFallida && !volcadoBorrado && volcadoValido(dir, nil) == nil
+		conVolcado := eraFallida && !volcadoBorrado && !errors.Is(volcadoValido(dir, nil), errVolcadoIncompleto)
 		m.mu.Lock()
 		if live := m.byID[mc.ID]; live != nil {
 			now := time.Now()

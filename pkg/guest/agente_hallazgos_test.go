@@ -25,7 +25,7 @@ func TestR6SegundoTiempoRezagadoCortaExecNuevo(t *testing.T) {
 	topeSegundoTiempo = 150 * time.Millisecond
 	t.Cleanup(func() { renovarIdentidad, topeSegundoTiempo = ri, tope })
 
-	// El .tmp del fichero de generación es un FIFO: os.WriteFile se queda en
+	// El .tmp del fichero de generación es un FIFO: el agente se queda en
 	// open(2) hasta que alguien lo abra para leer (E/S colgada).
 	fifo := tmpGeneracion(generationFile, 1)
 	if err := os.MkdirAll(filepath.Dir(fifo), 0o755); err != nil {
@@ -34,6 +34,7 @@ func TestR6SegundoTiempoRezagadoCortaExecNuevo(t *testing.T) {
 	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	abrirTuberiaGeneracion(t)
 	if rr := postResync(t, cuerpoInstancia(t)); rr.Code != http.StatusOK {
 		t.Fatalf("resync: %d %s", rr.Code, rr.Body)
 	}

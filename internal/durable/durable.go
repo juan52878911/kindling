@@ -38,9 +38,23 @@ import (
 // ya lo habia renombrado. CreateTemp lo crea 0600; los permisos se ponen con
 // Chmod, asi que perm se aplica tal cual, sin pasar por la umask.
 func Escribir(ruta string, datos []byte, perm os.FileMode) error {
-	f, err := os.CreateTemp(filepath.Dir(ruta), filepath.Base(ruta)+".*.tmp")
+	p, err := Preparar(ruta, datos, perm)
 	if err != nil {
 		return err
+	}
+	return p.Publicar()
+}
+
+// Preparado es un fichero que ya esta entero en disco, con un nombre temporal.
+type Preparado struct{ tmp, ruta string }
+
+// Preparar es la primera mitad de Escribir: todo menos el rename. Para adelantar
+// el fsync del fichero mientras otra cosa, que tiene que llegar a disco ANTES de
+// que exista ruta, todavia va de camino. Hay que acabar con Publicar o Descartar.
+func Preparar(ruta string, datos []byte, perm os.FileMode) (*Preparado, error) {
+	f, err := os.CreateTemp(filepath.Dir(ruta), filepath.Base(ruta)+".*.tmp")
+	if err != nil {
+		return nil, err
 	}
 	tmp := f.Name()
 	// Cualquier fallo a partir de aqui borra el temporal: dejarlo tirado
@@ -48,35 +62,43 @@ func Escribir(ruta string, datos []byte, perm os.FileMode) error {
 	if err := f.Chmod(perm); err != nil {
 		f.Close()
 		os.Remove(tmp)
-		return fmt.Errorf("chmod %s: %w", tmp, err)
+		return nil, fmt.Errorf("chmod %s: %w", tmp, err)
 	}
 	if _, err := f.Write(datos); err != nil {
 		f.Close()
 		os.Remove(tmp)
-		return fmt.Errorf("writing %s: %w", tmp, err)
+		return nil, fmt.Errorf("writing %s: %w", tmp, err)
 	}
 	if err := Ordenar(f); err != nil {
 		f.Close()
 		os.Remove(tmp)
-		return fmt.Errorf("fsync %s: %w", tmp, err)
+		return nil, fmt.Errorf("fsync %s: %w", tmp, err)
 	}
 	if err := f.Close(); err != nil {
 		os.Remove(tmp)
-		return err
+		return nil, err
 	}
-	if err := os.Rename(tmp, ruta); err != nil {
-		os.Remove(tmp)
+	return &Preparado{tmp, ruta}, nil
+}
+
+// Publicar le da su nombre y lleva el rename a disco.
+func (p *Preparado) Publicar() error {
+	if err := os.Rename(p.tmp, p.ruta); err != nil {
+		os.Remove(p.tmp)
 		return err
 	}
 	// El fsync del directorio no devuelve error a proposito: si el directorio no
 	// se puede abrir, el rename YA ocurrio y el dato esta. Fallar aqui convertiria
 	// un exito en un error, y el llamador reescribiria sin necesidad.
-	if d, err := os.Open(filepath.Dir(ruta)); err == nil {
+	if d, err := os.Open(filepath.Dir(p.ruta)); err == nil {
 		_ = d.Sync()
 		_ = d.Close()
 	}
 	return nil
 }
+
+// Descartar borra el temporal.
+func (p *Preparado) Descartar() { os.Remove(p.tmp) }
 
 // Mover renombra `origen`, que YA está en disco (escrito con Escribir, o
 // publicado con Renombrar), a `destino` y hace fsync del directorio: el

@@ -351,7 +351,7 @@ func segundoTiempo(restore string, gen uint64) {
 		}
 	}
 	t0 := time.Now()
-	if err := writeGenerationSi(generationFile, gen, func() bool { return !vencido() }); err != nil {
+	if err := writeGenerationSi(ficheroGeneracion(), gen, func() bool { return !vencido() }); err != nil {
 		log.Printf("resync: writing %s: %v", generationFile, err)
 	}
 	t.FicheroGen = us(time.Since(t0))
@@ -396,6 +396,16 @@ func tmpGeneracion(p string, n uint64) string {
 	return p + "." + strconv.FormatUint(n, 10) + ".tmp"
 }
 
+// crearTmpGeneracion crea p de cero y nunca abre lo que ya hubiera: un enlace
+// plantado ahí llevaría al agente, que es root, a truncar su destino (O_EXCL no
+// los sigue). Variable para que los tests lo dejen a medias.
+var crearTmpGeneracion = func(p string) (*os.File, error) {
+	if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	return os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+}
+
 // writeGenerationSi escribe el fichero y solo lo publica (rename) si vigente
 // sigue siendo cierto tras la E/S, que puede haber tardado.
 func writeGenerationSi(p string, n uint64, vigente func() bool) error {
@@ -405,7 +415,13 @@ func writeGenerationSi(p string, n uint64, vigente func() bool) error {
 	// La generación va en el nombre: dos segundos tiempos solapados no comparten
 	// el temporal.
 	tmp := tmpGeneracion(p, n)
-	if err := os.WriteFile(tmp, []byte(strconv.FormatUint(n, 10)+"\n"), 0o644); err != nil {
+	f, err := crearTmpGeneracion(tmp)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(strconv.FormatUint(n, 10) + "\n")
+	if err = errors.Join(err, f.Close()); err != nil {
+		os.Remove(tmp)
 		return err
 	}
 	if !vigente() {

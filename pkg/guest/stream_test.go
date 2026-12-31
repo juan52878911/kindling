@@ -118,3 +118,99 @@ func TestStreamExecRechazaLimites(t *testing.T) {
 		}
 	}
 }
+
+func eventosDe(t *testing.T, rec *httptest.ResponseRecorder) (evs []api.ExecEvent) {
+	t.Helper()
+	for _, l := range strings.Split(strings.TrimSpace(rec.Body.String()), "\n") {
+		var ev api.ExecEvent
+		if err := json.Unmarshal([]byte(l), &ev); err != nil {
+			t.Fatalf("bad event %q: %v", l, err)
+		}
+		evs = append(evs, ev)
+	}
+	return evs
+}
+
+// El primer trozo sale en el acto; los que llegan pegados se juntan sin perder
+// ni un byte ni el orden entre los dos flujos, y el final va detrás de todos.
+func TestSalidaJuntaLosTrozosPequeños(t *testing.T) {
+	pausaEntreEnvios = time.Hour
+	defer func() { pausaEntreEnvios = time.Millisecond }()
+	rec := httptest.NewRecorder()
+	e := newEmitter(rec)
+	so, se := &streamWriter{out: e, stream: "stdout", left: 1 << 20}, &streamWriter{out: e, stream: "stderr", left: 1 << 20}
+	so.Write([]byte("ya"))
+	if evs := eventosDe(t, rec); len(evs) != 1 || string(evs[0].Data) != "ya" {
+		t.Fatalf("el primer trozo no salió solo y en el acto: %+v", evs)
+	}
+	var quiere strings.Builder
+	for i := range 100 {
+		b := []byte{byte(i), '\n'}
+		so.Write(b)
+		quiere.Write(b)
+	}
+	se.Write([]byte("mal"))
+	so.Write([]byte("fin"))
+	uno := 1
+	e.emit(api.ExecEvent{Exit: &uno})
+	evs := eventosDe(t, rec)
+	if len(evs) != 5 || evs[4].Exit == nil {
+		t.Fatalf("%d eventos: %+v", len(evs), evs)
+	}
+	for i, q := range []api.ExecEvent{{Stream: "stdout", Data: []byte("ya")}, {Stream: "stdout", Data: []byte(quiere.String())},
+		{Stream: "stderr", Data: []byte("mal")}, {Stream: "stdout", Data: []byte("fin")}} {
+		if evs[i].Stream != q.Stream || !bytes.Equal(evs[i].Data, q.Data) {
+			t.Errorf("evento %d: %s %q", i, evs[i].Stream, evs[i].Data)
+		}
+	}
+}
+
+// Ningún evento pasa de chunkSize, y lo que llena uno no espera.
+func TestSalidaNoPasaDelTrozo(t *testing.T) {
+	pausaEntreEnvios = time.Hour
+	defer func() { pausaEntreEnvios = time.Millisecond }()
+	rec := httptest.NewRecorder()
+	e := newEmitter(rec)
+	w := &streamWriter{out: e, stream: "stdout", left: 1 << 20}
+	datos := bytes.Repeat([]byte("0123456789"), 10000)
+	w.Write(datos[:1])
+	w.Write(datos[1:1000])
+	w.Write(datos[1000:])
+	var junto []byte
+	for _, ev := range eventosDe(t, rec) {
+		if len(ev.Data) > chunkSize {
+			t.Errorf("un evento de %d bytes", len(ev.Data))
+		}
+		junto = append(junto, ev.Data...)
+	}
+	if !bytes.Equal(junto, datos) {
+		t.Errorf("llegaron %d bytes de %d, o cambiados", len(junto), len(datos))
+	}
+}
+
+// Un trozo que espera sale solo aunque el comando calle, y tras un fallo de
+// escritura no se insiste.
+func TestSalidaNoSeQuedaEsperando(t *testing.T) {
+	w := &escritorConPlazo{ResponseRecorder: httptest.NewRecorder()}
+	e := newEmitter(w)
+	e.salida("stdout", []byte("a"))
+	e.ultimo = time.Now().Add(20 * time.Millisecond) // el segundo tiene que esperar
+	e.salida("stdout", []byte("b"))
+	escrituras := func() int { e.mu.Lock(); defer e.mu.Unlock(); return w.n }
+	if n := escrituras(); n != 1 {
+		t.Fatalf("escrituras = %d: el segundo trozo no esperó", n)
+	}
+	for limite := time.Now().Add(5 * time.Second); escrituras() < 2; time.Sleep(time.Millisecond) {
+		if time.Now().After(limite) {
+			t.Fatal("el trozo pequeño se quedó esperando")
+		}
+	}
+	e.mu.Lock()
+	w.falla, e.ultimo = true, time.Time{}
+	e.mu.Unlock()
+	e.salida("stdout", []byte("c"))
+	e.salida("stderr", []byte("d"))
+	if n := escrituras(); n != 3 {
+		t.Fatalf("escrituras = %d, quería 3", n)
+	}
+}

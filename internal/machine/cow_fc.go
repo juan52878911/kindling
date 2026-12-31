@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -459,23 +460,86 @@ func (m *Manager) dirBindJail(id string) string {
 // montajes y hace un bind RECURSIVO del chroot sobre sí mismo antes del
 // pivot_root, así que se lleva los montajes que ya haya debajo. Uno hecho
 // después dependería de la propagación del montaje del anfitrión.
-func (m *Manager) prepararBindsJail(id string) error {
-	if m.alm == nil {
-		return nil
+//
+// Si se puede, aquí solo deja el punto de montaje: el directorio entra después,
+// en el espacio de montajes del propio VMM (montarAlmacenEnVMM). Un montaje en
+// la tabla del anfitrión, que cada systemd relee entera, eran ~50 ms de CPU por
+// ciclo de vida de una máquina.
+//
+// despues dice si queda por montar así.
+func (m *Manager) prepararBindsJail(id string) (despues bool, err error) {
+	src, dst := m.bindAlmacen(id)
+	if src == "" {
+		return false, nil
 	}
-	src := m.alm.dirInstancia(id)
-	if fi, err := os.Lstat(src); err != nil || !fi.IsDir() {
-		return nil // su overlay no está en el almacén
-	}
-	dst := m.dirBindJail(id)
 	if err := os.MkdirAll(dst, 0o755); err != nil {
-		return err
+		return false, err
+	}
+	if m.montaEnVMM() {
+		return true, nil
 	}
 	if err := syscall.Mount(src, dst, "", syscall.MS_BIND, ""); err != nil {
-		return fmt.Errorf("binding the overlay of %s from the copy-on-write store into its jail: %w", shortID(id), err)
+		return false, fmt.Errorf("binding the overlay of %s from the copy-on-write store into its jail: %w", shortID(id), err)
+	}
+	return false, nil
+}
+
+// bindAlmacen dice qué directorio del almacén ve la máquina id y dónde cae en su
+// jail; "" si su overlay no está en él.
+func (m *Manager) bindAlmacen(id string) (src, dst string) {
+	if m.alm == nil {
+		return "", ""
+	}
+	src = m.alm.dirInstancia(id)
+	if fi, err := os.Lstat(src); err != nil || !fi.IsDir() {
+		return "", ""
+	}
+	return src, m.dirBindJail(id)
+}
+
+// montarAlmacenEnVMM mete en la jaula del VMM pid, recién lanzado, el directorio
+// de su overlay en el almacén. Se va con él, y nadie más lo ve.
+func (m *Manager) montarAlmacenEnVMM(id string, pid int) error {
+	src, _ := m.bindAlmacen(id)
+	if src == "" {
+		return nil
+	}
+	if err := meterAlmacen(pid, m.jailRoot(id), src, 0); err != nil {
+		// Que falte el VMM no dice nada del kernel; que no deje montar, sí, y
+		// entonces fallarían todos los que vinieran detrás.
+		for _, e := range []error{syscall.ENOSYS, syscall.EPERM, syscall.EACCES, syscall.EINVAL, syscall.EOPNOTSUPP} {
+			if errors.Is(err, e) {
+				if !m.sinMontajes.Swap(true) {
+					log.Printf("warning: can't mount into a running VMM (%v); from now on overlays enter the jails through the host's mount table", err)
+				}
+				err = fmt.Errorf("%w (%w)", err, errSinMontajes)
+				break
+			}
+		}
+		return fmt.Errorf("mounting the overlay of %s from the copy-on-write store into its jail: %w", shortID(id), err)
 	}
 	return nil
 }
+
+// meterAlmacen, variable para que un test la haga fallar.
+var meterAlmacen = montarEnVMM
+
+// montaEnVMM dice si el almacén entra en la jaula con el VMM ya lanzado.
+func (m *Manager) montaEnVMM() bool { return !m.sinMontajes.Load() && montajesPropios() }
+
+// montajesPropios dice si este kernel sabe montar en el espacio de otro proceso
+// (Linux 5.12). Es una variable por los tests.
+var montajesPropios = sync.OnceValue(func() bool {
+	if sysSetns == 0 {
+		return false
+	}
+	fd, err := abrirMontaje("/", 0)
+	if err != nil {
+		return false
+	}
+	syscall.Close(fd)
+	return true
+})
 
 // borrarJail borra el chroot de id, desmontando antes lo que haya montado
 // dentro (el bind del almacén). Si algo sigue montado NO se borra: RemoveAll
@@ -490,6 +554,12 @@ func (m *Manager) prepararBindsJail(id string) error {
 // ni entra en otro sistema de ficheros, por si algo se montó entre medias.
 func (m *Manager) borrarJail(id string) error {
 	base := filepath.Join(m.jailBase(), "firecracker", id)
+	// Sin directorio no hay nada montado dentro: un punto de montaje no se puede
+	// borrar. Es lo normal al despertar, y la tabla de montajes crece con las
+	// máquinas.
+	if _, err := os.Lstat(base); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	canon := rutaCanonica(base)
 	for i := 0; ; i++ {
 		f, err := os.Open("/proc/self/mountinfo")
