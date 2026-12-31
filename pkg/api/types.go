@@ -324,7 +324,8 @@ type WakePhases struct {
 	// Tier es de dónde se despertó: "frozen" (snapshot en disco: VMM nuevo y
 	// LoadSnapshot) o "paused" (VMM vivo en pausa: solo Resume).
 	Tier string `json:"tier"`
-	// WaitMS es la espera del candado de la máquina y de la puerta de arranque.
+	// WaitMS es la espera del candado de la máquina, de la puerta de arranque y
+	// del disco, a que el volcado quede marcado como usado.
 	WaitMS float64 `json:"wait_ms"`
 	// CheckMS es comprobar que no quede ya un VMM vivo de esta máquina.
 	CheckMS float64 `json:"check_ms"`

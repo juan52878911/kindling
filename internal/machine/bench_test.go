@@ -134,3 +134,12 @@ func BenchmarkFotoEstado(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkList es un listado de un host con 1000 máquinas.
+func BenchmarkList(b *testing.B) {
+	m := benchManager(1000)
+	b.ReportAllocs()
+	for b.Loop() {
+		m.List()
+	}
+}

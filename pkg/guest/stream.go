@@ -166,9 +166,6 @@ func runStreaming(ctx context.Context, env []string, req api.ExecRequest, timeou
 			errSesion = fmt.Sprintf("session state not saved: the environment after the command exceeds %d bytes", api.SessionMaxEnv)
 		}
 	}
-	stdout.flush()
-	stderr.flush()
-
 	ev := api.ExecEvent{
 		DurationMS: time.Since(start).Milliseconds(),
 		Truncated:  stdout.truncated || stderr.truncated,
@@ -209,7 +206,17 @@ type emitter struct {
 	enc  *json.Encoder
 	rc   *http.ResponseController
 	roto bool // una escritura falló: el cliente se fue o está colgado
+
+	// Salida que espera a juntarse con la siguiente (ver salida).
+	espera []byte
+	flujo  string
+	ultimo time.Time // cuándo acabó el último envío
+	aviso  *time.Timer
 }
+
+// pausaEntreEnvios es lo más que un trozo pequeño espera a que llegue otro.
+// Variable para los tests.
+var pausaEntreEnvios = time.Millisecond
 
 // topeEscrituraEvento es lo que puede tardar un evento en escribirse y
 // vaciarse: un cliente colgado no puede retener el cerrojo (y con él los dos
@@ -221,9 +228,53 @@ func newEmitter(w http.ResponseWriter) *emitter {
 	return &emitter{w: w, fl: fl, enc: json.NewEncoder(w), rc: http.NewResponseController(w)}
 }
 
+// salida manda b, de stdout o stderr. Un programa que escribe de 1 KiB en 1 KiB
+// daba un evento, un envío y dos cambios de proceso por cada uno: 8 MiB eran
+// miles. Lo que llega a menos de pausaEntreEnvios del envío anterior espera a
+// juntarse, como mucho ese tiempo; lo demás sale en el acto. Entre los dos
+// flujos se conserva el orden en que llegaron.
+func (e *emitter) salida(flujo string, b []byte) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.flujo != flujo {
+		e.soltar()
+		e.flujo = flujo
+	}
+	e.espera = append(e.espera, b...)
+	falta := pausaEntreEnvios - time.Since(e.ultimo)
+	if len(e.espera) >= chunkSize || falta <= 0 {
+		e.soltar()
+		return
+	}
+	if e.aviso == nil {
+		e.aviso = time.AfterFunc(falta, func() {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			e.aviso = nil
+			e.soltar()
+		})
+	}
+}
+
+// soltar manda lo que esperaba. Con el cerrojo cogido.
+func (e *emitter) soltar() {
+	for b := e.espera; len(b) > 0; {
+		n := min(len(b), chunkSize)
+		e.mandar(api.ExecEvent{Stream: e.flujo, Data: b[:n]})
+		b = b[n:]
+	}
+	e.espera = e.espera[:0]
+}
+
+// emit manda ev detrás de toda la salida anterior.
 func (e *emitter) emit(ev api.ExecEvent) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.soltar()
+	e.mandar(ev)
+}
+
+func (e *emitter) mandar(ev api.ExecEvent) {
 	// Un error de escritura es que quien llama se fue: el comando se corta por
 	// el contexto de la petición, aquí no hay nada más que hacer.
 	if e.roto {
@@ -240,6 +291,7 @@ func (e *emitter) emit(ev api.ExecEvent) {
 	if e.fl != nil {
 		e.fl.Flush()
 	}
+	e.ultimo = time.Now()
 }
 
 // streamWriter trocea la salida de un flujo en eventos y deja de mandar al
@@ -250,7 +302,6 @@ type streamWriter struct {
 	stream    string
 	left      int
 	truncated bool
-	buf       []byte
 }
 
 func (s *streamWriter) Write(p []byte) (int, error) {
@@ -266,28 +317,6 @@ func (s *streamWriter) Write(p []byte) (int, error) {
 		s.truncated = true
 	}
 	s.left -= len(p)
-	s.buf = append(s.buf, p...)
-	for len(s.buf) >= chunkSize {
-		s.send(s.buf[:chunkSize])
-		s.buf = s.buf[chunkSize:]
-	}
-	// Lo que queda por debajo de un trozo también sale ya: la salida de un
-	// comando interactivo llega a líneas sueltas y esperar a juntar 32 KiB la
-	// retrasaría indefinidamente.
-	if len(s.buf) > 0 {
-		s.send(s.buf)
-		s.buf = s.buf[:0]
-	}
+	s.out.salida(s.stream, p)
 	return n, nil
-}
-
-func (s *streamWriter) send(b []byte) {
-	s.out.emit(api.ExecEvent{Stream: s.stream, Data: append([]byte(nil), b...)})
-}
-
-func (s *streamWriter) flush() {
-	if len(s.buf) > 0 {
-		s.send(s.buf)
-		s.buf = nil
-	}
 }

@@ -540,6 +540,8 @@ func TestReleaseSeNiegaConElPinDelREADMEDistinto(t *testing.T) {
 		{"prerelease con su pin", "v1.0.0-rc.3", pin("v1.0.0-rc.3"), true},
 		{"estable que sigue fijando", "v1.0.0", pin("v1.0.0-rc.3"), false},
 		{"estable sin pin", "v1.0.0", "", true},
+		{"estable con el ejemplo de la prosa", "v1.0.0", "Takes `--tag vX.Y.Z` and `--prefix DIR`.\n", true},
+		{"prerelease con otro pin y el ejemplo", "v1.0.0-rc.3", pin("v1.0.0-rc.2") + "Takes `--tag vX.Y.Z`.\n", false},
 	} {
 		t.Run(c.nombre, func(t *testing.T) {
 			cl := strings.Replace(changelogListo, "## [1.0.0] -", "## ["+strings.TrimPrefix(c.version, "v")+"] -", 1)

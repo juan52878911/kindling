@@ -177,6 +177,7 @@ func (m *Manager) redParaRehacer(mc *api.Machine) (*knet.Net, error) {
 // desmontarRed la desmonta y la olvida. Es la única forma de desmontar la red
 // de una máquina: si se desmontara por otro camino, redLista la daría por buena.
 func (m *Manager) desmontarRed(n *knet.Net, id string) {
+	m.descartarRepuesto(id) // vive en el netns que se borra
 	m.redMontada.Delete(id)
 	ganchosRedActuales().desmontar(n)
 	m.olvidarRedPropia(n.NS)

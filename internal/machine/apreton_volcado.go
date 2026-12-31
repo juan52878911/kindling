@@ -186,6 +186,7 @@ func esperarDesinflado(ctx context.Context, c *fc.Client, baseMiB int) {
 // 200 ms antes de seguir.
 func esperarGlobo(ctx context.Context, c *fc.Client, targetMiB int, plazo time.Duration) int {
 	deadline := time.Now().Add(plazo)
+	paso := time.Millisecond
 	actual := 0
 	for {
 		s, err := c.BalloonStats(ctx)
@@ -201,7 +202,8 @@ func esperarGlobo(ctx context.Context, c *fc.Client, targetMiB int, plazo time.D
 		select {
 		case <-ctx.Done():
 			return actual
-		case <-time.After(5 * time.Millisecond):
+		case <-time.After(paso):
+			paso = min(2*paso, 5*time.Millisecond)
 		}
 	}
 }

@@ -62,8 +62,11 @@ func TestBorrarJailSinBind(t *testing.T) {
 	if _, err := os.Lstat(base); !os.IsNotExist(err) {
 		t.Errorf("el jail sigue: %v", err)
 	}
+	if err := m.borrarJail("id1"); err != nil {
+		t.Errorf("sin jaula no hay nada que borrar: %v", err)
+	}
 	// Una instancia sin overlay en el almacén no monta nada en su jail.
-	if err := m.prepararBindsJail("id2"); err != nil {
+	if _, err := m.prepararBindsJail("id2"); err != nil {
 		t.Errorf("prepararBindsJail sin almacén: %v", err)
 	}
 }
@@ -75,6 +78,7 @@ func TestBindDelAlmacenEnElJail(t *testing.T) {
 	if os.Geteuid() != 0 || os.Getenv("KLING_TEST_MOUNTS") != "1" {
 		t.Skip("needs root and KLING_TEST_MOUNTS=1")
 	}
+	sinMontajesPropios(t)
 	m := newTestManager(t)
 	m.alm = nuevoAlmacen(m.root, &Privileges{})
 	// Un tmpfs hace de almacén: lo que importa es que es otro dispositivo.
@@ -93,7 +97,7 @@ func TestBindDelAlmacenEnElJail(t *testing.T) {
 	if err := os.WriteFile(overlay, []byte("disco"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.prepararBindsJail("id1"); err != nil {
+	if _, err := m.prepararBindsJail("id1"); err != nil {
 		t.Fatal(err)
 	}
 	if b, err := os.ReadFile(filepath.Join(m.jailRoot("id1"), overlay)); err != nil || string(b) != "disco" {
@@ -119,6 +123,7 @@ func TestBorrarJailConElBindRenombrado(t *testing.T) {
 	if os.Geteuid() != 0 || os.Getenv("KLING_TEST_MOUNTS") != "1" {
 		t.Skip("needs root and KLING_TEST_MOUNTS=1")
 	}
+	sinMontajesPropios(t)
 	m := newTestManager(t)
 	m.alm = nuevoAlmacen(m.root, &Privileges{})
 	if err := os.MkdirAll(m.alm.dir, 0o750); err != nil {
@@ -136,7 +141,7 @@ func TestBorrarJailConElBindRenombrado(t *testing.T) {
 	if err := os.WriteFile(overlay, []byte("disco"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.prepararBindsJail("id1"); err != nil {
+	if _, err := m.prepararBindsJail("id1"); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { m.barrerBindsJail() })
@@ -338,4 +343,13 @@ func TestAlmacenBtrfsDeVerdad(t *testing.T) {
 			t.Errorf("montado con discard: %s", l)
 		}
 	}
+}
+
+// sinMontajesPropios fuerza el bind en la tabla del anfitrión, el de los kernels
+// que no saben montar en el VMM.
+func sinMontajesPropios(t *testing.T) {
+	t.Helper()
+	prev := montajesPropios
+	montajesPropios = func() bool { return false }
+	t.Cleanup(func() { montajesPropios = prev })
 }

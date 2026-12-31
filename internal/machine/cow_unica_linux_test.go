@@ -173,14 +173,9 @@ func TestEnHiloDesechableNuncaEsElPrincipal(t *testing.T) {
 	wg.Wait()
 }
 
-// TestAyudanteJaula no es una prueba: es el «VMM» de TestMontarEnVMM. Se
-// encierra en KLING_TEST_JAULA como jailer y, por cada línea que recibe,
-// intenta leer y escribir KLING_TEST_FICHERO.
-func TestAyudanteJaula(t *testing.T) {
-	jaula := os.Getenv("KLING_TEST_JAULA")
-	if jaula == "" {
-		t.Skip("solo como proceso hijo")
-	}
+// encerrar mete este proceso en jaula, como jailer.
+func encerrar(t *testing.T, jaula string) {
+	t.Helper()
 	pasos := []error{
 		syscall.Mount("", "/", "", syscall.MS_REC|syscall.MS_SLAVE, ""),
 		syscall.Mount(jaula, jaula, "", syscall.MS_BIND|syscall.MS_REC, ""),
@@ -193,6 +188,17 @@ func TestAyudanteJaula(t *testing.T) {
 			t.Fatalf("paso %d: %v", i, err)
 		}
 	}
+}
+
+// TestAyudanteJaula no es una prueba: es el «VMM» de TestMontarEnVMM. Se
+// encierra en KLING_TEST_JAULA como jailer y, por cada línea que recibe,
+// intenta leer y escribir KLING_TEST_FICHERO.
+func TestAyudanteJaula(t *testing.T) {
+	jaula := os.Getenv("KLING_TEST_JAULA")
+	if jaula == "" {
+		t.Skip("solo como proceso hijo")
+	}
+	encerrar(t, jaula)
 	os.Stdout.WriteString("dentro\n")
 	r := bufio.NewReader(os.Stdin)
 	if _, err := r.ReadString('\n'); err != nil {
@@ -206,9 +212,19 @@ func TestAyudanteJaula(t *testing.T) {
 	os.Stdout.WriteString("leido=" + string(b) + "\n")
 }
 
-// El fichero aparece dentro de la jaula del proceso, de solo lectura, y en el
-// daemon no cambia nada: ni su tabla de montajes ni su raíz.
+// El fichero aparece dentro de la jaula del proceso y en el daemon no cambia
+// nada: ni su tabla de montajes ni su raíz.
 func TestMontarEnVMM(t *testing.T) {
+	t.Run("solo lectura", func(t *testing.T) {
+		probarMontarEnVMM(t, mountAttrRDONLY, "leido=contenido\n", "contenido")
+	})
+	// Así entra en la jaula el directorio del overlay (montarAlmacenEnVMM).
+	t.Run("escribible", func(t *testing.T) {
+		probarMontarEnVMM(t, 0, "escribible leido=contenido\n", "mio")
+	})
+}
+
+func probarMontarEnVMM(t *testing.T, atributos uint64, dentro, queda string) {
 	if os.Geteuid() != 0 {
 		t.Skip("necesita root")
 	}
@@ -217,7 +233,7 @@ func TestMontarEnVMM(t *testing.T) {
 	if err := os.WriteFile(fichero, []byte("contenido"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	fd, err := abrirMontaje(fichero)
+	fd, err := abrirMontaje(fichero, atributos)
 	if err != nil {
 		t.Skipf("sin open_tree/mount_setattr aquí: %v", err)
 	}
@@ -240,7 +256,7 @@ func TestMontarEnVMM(t *testing.T) {
 	}
 
 	// Sin encerrar: se niega, en vez de montar sobre el anfitrión.
-	if err := montarEnVMM(os.Getpid(), jaula, fichero); err == nil || !strings.Contains(err.Error(), "jail") {
+	if err := montarEnVMM(os.Getpid(), jaula, fichero, atributos); err == nil || !strings.Contains(err.Error(), "jail") {
 		t.Fatalf("un proceso sin encerrar: %v", err)
 	}
 
@@ -265,7 +281,7 @@ func TestMontarEnVMM(t *testing.T) {
 		t.Fatalf("la jaula no arrancó: %q %v", l, err)
 	}
 	antes := montajes()
-	if err := montarEnVMM(cmd.Process.Pid, jaula, fichero); err != nil {
+	if err := montarEnVMM(cmd.Process.Pid, jaula, fichero, atributos); err != nil {
 		t.Fatal(err)
 	}
 	if montajes() != antes {
@@ -274,10 +290,10 @@ func TestMontarEnVMM(t *testing.T) {
 	if _, err := in.Write([]byte("ya\n")); err != nil {
 		t.Fatal(err)
 	}
-	if l, err := r.ReadString('\n'); err != nil || l != "leido=contenido\n" {
+	if l, err := r.ReadString('\n'); err != nil || l != dentro {
 		t.Errorf("dentro de la jaula: %q %v", l, err)
 	}
-	if b, _ := os.ReadFile(fichero); string(b) != "contenido" {
-		t.Errorf("el original cambió: %q", b)
+	if b, _ := os.ReadFile(fichero); string(b) != queda {
+		t.Errorf("el original quedó en %q, no en %q", b, queda)
 	}
 }

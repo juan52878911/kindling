@@ -499,6 +499,47 @@ func (a *almacenCoW) libreDentro() (total, libre int64, err error) {
 	return a.libreEn(a.dir)
 }
 
+// caben dice si en el almacén caben n bytes más, contando lo que se está
+// escribiendo y lo que debe quedar para las instancias. Con a.mu.
+func (a *almacenCoW) caben(n int64) error {
+	if _, libre, err := a.libreDentro(); err == nil && libre-a.escribiendo < n+libreMinimaAlmacen {
+		return &errAlmacenLleno{libre: libre}
+	}
+	return nil
+}
+
+// sinCandado corre f, que escribe hasta n bytes en el directorio de una
+// instancia, soltando a.mu mientras: son decenas de ms con su fsync, y con el
+// candado puesto esperaban también los run y los thaw de las demás. Las
+// escrituras sí van de una en una: a la vez, sus fsync se estorban y todas
+// tardan más. El directorio es de quien tiene el cerrojo de la máquina, y barrer
+// respeta los de las vivas. Con a.mu, y vuelve con él.
+func (a *almacenCoW) sinCandado(n int64, f func() error) error {
+	a.escribiendo += n
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		a.escribiendo -= n
+	}()
+	a.escribe.Lock()
+	defer a.escribe.Unlock()
+	return f()
+}
+
+// asigna es cuánto ocupa en el almacén escribir n bytes sacados de src: nada si
+// src ya vive en él, porque se clonan (aplicarDiff).
+func (a *almacenCoW) asigna(src string, n int64) int64 {
+	dir, err := filepath.EvalSymlinks(a.dir)
+	if err != nil {
+		return n
+	}
+	real, err := filepath.EvalSymlinks(src)
+	if err != nil || !strings.HasPrefix(real, dir+string(filepath.Separator)) {
+		return n
+	}
+	return 0
+}
+
 // vigenciaLibre es cuánto vale una lectura del espacio libre del almacén para
 // las altas de una ráfaga.
 const vigenciaLibre = 100 * time.Millisecond
@@ -540,6 +581,12 @@ type almacenCoW struct {
 	// adelantadas: los directorios hechos por adelantarInstancia que aún no
 	// tienen overlay, con la cuota que había al hacerlos.
 	adelantadas map[string]string
+
+	// escribiendo son los bytes que otros están escribiendo ahora mismo sin mu
+	// (sinCandado), y que el espacio libre puede no descontar todavía.
+	escribiendo int64
+	// escribe da el turno a esas escrituras: de una en una.
+	escribe sync.Mutex
 
 	montado  bool
 	errFatal error // la preparación falló: no se reintenta hasta reiniciar

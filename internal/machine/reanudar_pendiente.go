@@ -105,7 +105,10 @@ func (m *Manager) reanudarPendiente(id string) {
 	copia := *live
 	m.mu.Unlock()
 
-	err := fc.New(sock).ConPlazo(plazoReintento).Resume(context.Background())
+	err := invalidarVolcado(m.dir(id))
+	if err == nil {
+		err = fc.New(sock).ConPlazo(plazoReintento).Resume(context.Background())
+	}
 	if err == nil {
 		log.Printf("%s: resumed after a failed freeze", copia.Name)
 		m.mu.Lock()

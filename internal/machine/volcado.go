@@ -93,14 +93,15 @@ type sello struct {
 	Comprimido *comprimido `json:"compressed,omitempty"`
 }
 
-// Las dos operaciones de disco de las marcas, como variables para que un test
-// simule un disco lleno (ENOSPC) sin llenar ninguno.
+// Las operaciones de disco de las marcas, como variables para que un test simule
+// un disco lleno o que falla (ENOSPC, EIO).
 var (
 	// Mover y no Renombrar (P2): las marcas se escriben durables
 	// (escribirMarca), así que lo único que falta al moverlas es el rename y
 	// el fsync del directorio.
 	renombrarMarca = durable.Mover
 	escribirMarca  = durable.Escribir
+	leerMarca      = os.ReadFile
 )
 
 // volcadoEnCurso deja la marca de que empieza un volcado y retira el sello del
@@ -141,18 +142,61 @@ func volcadoEnCurso(dir string) error {
 // marca llega al disco antes de que el invitado vacíe el suyo.
 func retirarSello(dir string) error { return volcadoEnCurso(dir) }
 
+// invalidarVolcado retira el sello, y el registro, del volcado de dir antes de reanudar a un
+// invitado que quedó en pausa: en cuanto corra, esa memoria ya no es la de su
+// disco. Donde no hay nada que se pueda restaurar no escribe, y así con el disco
+// lleno la máquina se reanuda igual.
+func invalidarVolcado(dir string) error {
+	_, err := os.Lstat(filepath.Join(dir, marcaOK))
+	if errors.Is(err, os.ErrNotExist) && errors.Is(volcadoValido(dir, nil), errVolcadoIncompleto) {
+		return nil
+	}
+	if err := retirarSello(dir); err != nil {
+		return err
+	}
+	return borrarRegistro(dir)
+}
+
+// selladoOEnDuda dice si el volcado de dir lleva sello, o registro, y vale o no
+// se pudo comprobar (un EIO pasajero, un sello de un kling más nuevo). Reanudar a
+// un invitado por esa duda dejaría su memoria vieja sellada junto a un disco que
+// avanza.
+func selladoOEnDuda(dir string, congelada *time.Time) bool {
+	if errors.Is(volcadoValido(dir, congelada), errVolcadoIncompleto) {
+		return false
+	}
+	if _, err := os.Lstat(filepath.Join(dir, marcaOK)); !errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	// Dudar solo de un registro que existe: con otro fallo (sin descriptores
+	// libres, por ejemplo), una máquina en pausa sin sello contaba como sellada
+	// y perdía su RAM.
+	if _, err := os.Lstat(filepath.Join(dir, registroVolcado)); errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	hay, err := registroValido(dir)
+	return hay || err != nil
+}
+
 // restaurarSello deshace retirarSello cuando el volcado no llegó a cargarse
 // (el VMM rechazó el LoadSnapshot): la marca en curso que dejó el rename ES el
 // sello de antes, y vuelve a su sitio. Si la marca no lleva un sello (el
-// volcado era anterior a los sellos), se retira y queda como estaba.
+// volcado era anterior a los sellos), se retira y queda como estaba. Un sello
+// se reconoce por su sha y no por "schema", que los de v0.8-v0.20 no llevan.
 func restaurarSello(dir string) error {
 	ok, enCurso := filepath.Join(dir, marcaOK), filepath.Join(dir, marcaEnCurso)
-	raw, err := os.ReadFile(enCurso)
+	// Con el sello en su sitio no hay nada que devolver: un corte al congelar
+	// (entre sellar y borrar la marca) deja además una marca con el sello
+	// ANTERIOR, que no puede pisar al bueno.
+	if _, err := os.Lstat(ok); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	raw, err := leerMarca(enCurso)
 	if err != nil {
 		return err
 	}
 	var s sello
-	if json.Unmarshal(raw, &s) != nil || s.Schema == 0 {
+	if json.Unmarshal(raw, &s) != nil || s.SnapSHA256 == "" {
 		return os.Remove(enCurso)
 	}
 	return renombrarMarca(enCurso, ok)
@@ -171,16 +215,32 @@ func errorDelVMM(err error) bool {
 // los lleva. diffBase, si el mem.file es un diferencial, es su base
 // (diff_volcado.go).
 func sellarVolcado(dir, kernelSHA, vmm, diffBase string, sinAgente bool) error {
-	snapSHA, err := digest.File(filepath.Join(dir, "snap.file"))
+	p, err := prepararSello(dir, kernelSHA, vmm, diffBase, sinAgente)
 	if err != nil {
 		return err
+	}
+	return publicarSello(dir, p)
+}
+
+// prepararSello es sellarVolcado hasta el rename: el sello, ya en disco pero sin
+// su nombre, que no dice nada de nadie. Así va a la vez que los datos, y
+// publicarlo espera a que estén a salvo.
+func prepararSello(dir, kernelSHA, vmm, diffBase string, sinAgente bool) (*durable.Preparado, error) {
+	snapSHA, err := digest.File(filepath.Join(dir, "snap.file"))
+	if err != nil {
+		return nil, err
 	}
 	fi, err := os.Stat(filepath.Join(dir, "mem.file"))
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err := escribirSello(dir, sello{Cabecera: esquema.Cabecera{Schema: versionSello}, SnapSHA256: snapSHA, MemBytes: fi.Size(),
-		At: time.Now(), KernelSHA256: kernelSHA, VMM: vmm, DiffBase: diffBase, SinAgente: sinAgente, Arch: runtime.GOARCH}); err != nil {
+	b, _ := json.Marshal(sello{Cabecera: esquema.Cabecera{Schema: versionSello}, SnapSHA256: snapSHA, MemBytes: fi.Size(),
+		At: time.Now(), KernelSHA256: kernelSHA, VMM: vmm, DiffBase: diffBase, SinAgente: sinAgente, Arch: runtime.GOARCH})
+	return durable.Preparar(filepath.Join(dir, marcaOK), b, 0o600)
+}
+
+func publicarSello(dir string, p *durable.Preparado) error {
+	if err := p.Publicar(); err != nil {
 		return err
 	}
 	// Un mem.lz4 de antes (un corte entre su rename y su sello) ya no es de
@@ -214,18 +274,19 @@ func escribirSello(dir string, s sello) error {
 // El overlay puede estar en un directorio del VMM: sin seguir enlaces (un
 // enlace se salta, el overlay de verdad lo da overlayParaLeer) y solo un
 // fichero regular.
+//
+// Cada sistema de ficheros por su lado: snap está en la raíz de datos, y mem y el
+// overlay suelen estar en el almacén.
 func sincronizarVolcado(snap, mem, overlay string) error {
-	if err := ordenarFichero(snap, 0, durable.Ordenar); err != nil {
-		return err
+	var errMem error
+	esperarMem := enParalelo(func() { errMem = ordenarFichero(mem, 0, durable.Ordenar) })
+	errSnap := ordenarFichero(snap, 0, durable.Ordenar)
+	errOverlay := ordenarFichero(overlay, syscall.O_NOFOLLOW, durable.Ordenar)
+	esperarMem()
+	if errors.Is(errOverlay, syscall.ELOOP) {
+		errOverlay = nil
 	}
-	if err := ordenarFichero(mem, 0, durable.Ordenar); err != nil {
-		return err
-	}
-	err := ordenarFichero(overlay, syscall.O_NOFOLLOW, durable.Ordenar)
-	if errors.Is(err, syscall.ELOOP) {
-		return nil
-	}
-	return err
+	return errors.Join(errSnap, errMem, errOverlay)
 }
 
 // sincronizarFichero asienta ruta en el disco físico por sí solo (File.Sync:
@@ -290,7 +351,7 @@ func (m *Manager) borrarVolcadoParcial(id string, jailed bool, dir string) {
 // borrar se avisa y no bloquea.
 func (m *Manager) borrarVolcado(id string) {
 	dir := m.dir(id)
-	for _, f := range []string{"snap.file", "mem.file", memComprimida, memDiff, memFull, marcaOK, marcaEnCurso} {
+	for _, f := range []string{"snap.file", "mem.file", memComprimida, memDiff, memFull, marcaOK, marcaEnCurso, registroVolcado} {
 		if err := os.Remove(filepath.Join(dir, f)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			log.Printf("warning: %s: could not remove its %s: %v", shortID(id), f, err)
 		}
@@ -304,17 +365,25 @@ var errVolcadoIncompleto = errors.New("the frozen state is incomplete")
 // volcadoValido dice si el volcado de dir se puede restaurar. congelada es
 // el FrozenAt de la máquina (nil si no consta): de después de selloDesde, el
 // volcado tiene que llevar sello.
+//
+// Solo errVolcadoIncompleto dice que no sirve. Cualquier otro error es que no se
+// pudo mirar (EMFILE, EIO) o que es de un kling más nuevo: nadie borra por él.
 func volcadoValido(dir string, congelada *time.Time) error {
+	if hay, err := registroValido(dir); hay || err != nil {
+		return err
+	}
 	falta := func(f string) error {
-		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
+		if _, err := os.Stat(filepath.Join(dir, f)); errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("%w: %s is missing", errVolcadoIncompleto, f)
+		} else if err != nil {
+			return err
 		}
 		return nil
 	}
 	if err := falta("snap.file"); err != nil {
 		return err
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, marcaOK))
+	raw, err := leerMarca(filepath.Join(dir, marcaOK))
 	// Un sello comprimido (volcado_comprimido.go) no tiene mem.file: lo
 	// comprueba más abajo, contra mem.lz4.
 	if err != nil || leerSelloDe(raw).Comprimido == nil {
@@ -325,6 +394,8 @@ func volcadoValido(dir string, congelada *time.Time) error {
 	if errors.Is(err, os.ErrNotExist) {
 		if _, err := os.Stat(filepath.Join(dir, marcaEnCurso)); err == nil {
 			return fmt.Errorf("%w: the freeze was interrupted before it finished writing", errVolcadoIncompleto)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
 		}
 		if congelada != nil && congelada.After(selloDesde) {
 			return fmt.Errorf("%w: it was frozen on %s by a version that seals its freezes, and the seal is missing",
@@ -349,9 +420,12 @@ func volcadoValido(dir string, congelada *time.Time) error {
 	if s.Comprimido != nil {
 		// Solo el tamaño, como con mem.file: la estructura y las sumas de
 		// cada bloque se comprueban al descomprimir (empezarDescompresion).
+		if err := falta(memComprimida); err != nil {
+			return err
+		}
 		fi, err := os.Stat(filepath.Join(dir, memComprimida))
 		if err != nil {
-			return fmt.Errorf("%w: %s is missing", errVolcadoIncompleto, memComprimida)
+			return err
 		}
 		if s.Schema < versionSelloComprimido || fi.Size() != s.Comprimido.Bytes {
 			return fmt.Errorf("%w: the compressed memory dump is %d bytes and should be %d", errVolcadoIncompleto, fi.Size(), s.Comprimido.Bytes)

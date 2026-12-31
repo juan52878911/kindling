@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -65,8 +66,8 @@ func TestCommitSinPoderDevolverLosVolumenesMarcaFallida(t *testing.T) {
 	}
 	// Tras el acquire fallido, fail mata el VMM, que antes pide un vaciado
 	// (sync): lo que venga detrás no cuenta.
-	if got := ops(); len(got) < 2 || got[0] != "release" || got[1] != "acquire" {
-		t.Fatalf("operaciones de volumen = %v, quería release y acquire", got)
+	if got := ops(); len(got) < 3 || !slices.Equal(got[:3], []string{"release", "sync", "acquire"}) {
+		t.Fatalf("operaciones de volumen = %v, quería release, sync y acquire", got)
 	}
 	v := vivaDe(t, m, id)
 	if v.State != api.StateFailed || !strings.Contains(v.LastErr, "volumes back") {

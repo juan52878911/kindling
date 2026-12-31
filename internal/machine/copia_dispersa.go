@@ -33,7 +33,9 @@ func copiarDisperso(ctx context.Context, in, out *os.File) error {
 	if err := out.Truncate(tam); err != nil {
 		return err
 	}
-	buf := make([]byte, 1<<20)
+	b := bufsTrozo.Get().(*bufTrozo)
+	defer bufsTrozo.Put(b)
+	buf := b[:]
 	for off := int64(0); off < tam; {
 		if err := ctx.Err(); err != nil {
 			return err
