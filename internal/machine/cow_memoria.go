@@ -233,9 +233,9 @@ func (a *almacenCoW) memoriaInstancia(ctx context.Context, snap, src, diff, id s
 	if err != nil {
 		return "", err
 	}
-	// El diff se escribe entero sobre el clon: son los únicos bloques que el
+	// Lo que se copie del diff sobre el clon son los únicos bloques que el
 	// almacén asigna para esta copia, más lo que debe quedar para las demás.
-	escribe := allocatedBytes(diff)
+	escribe := a.asigna(diff, allocatedBytes(diff))
 	if err := a.caben(escribe); err != nil {
 		return "", err
 	}
@@ -315,11 +315,12 @@ func (a *almacenCoW) actualizarMemoria(ctx context.Context, id string, diff *os.
 	if !a.montado {
 		return errors.New("the store is not mounted")
 	}
-	if err := a.caben(tamTramos(ts)); err != nil {
+	escribe := a.asigna(diff.Name(), tamTramos(ts))
+	if err := a.caben(escribe); err != nil {
 		return err
 	}
 	ruta := filepath.Join(a.dirInstancia(id), memFull)
-	return a.sinCandado(tamTramos(ts), func() error {
+	return a.sinCandado(escribe, func() error {
 		if err := vaciarHuecosDe(diff, ruta, ts); err != nil {
 			return err
 		}

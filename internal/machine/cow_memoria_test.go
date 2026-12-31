@@ -313,3 +313,47 @@ func TestSinCandadoApartaElSitio(t *testing.T) {
 		t.Errorf("el fallo no devolvió su sitio: %v", err)
 	}
 }
+
+// Lo que se clona dentro del almacén no ocupa: ni aparta sitio para las demás, ni
+// da por lleno un almacén en el que cabe.
+func TestClonarElDiffNoApartaSitio(t *testing.T) {
+	root := t.TempDir()
+	if !sabeDeHuecos(t, root) {
+		t.Skip("este sistema de ficheros no distingue huecos")
+	}
+	a := nuevoAlmacenFalso(t, root, &almacenFalso{})
+	libre := int64(1 << 40)
+	a.libreAlmacen = func(string) (int64, int64, error) { return 1 << 41, libre, nil }
+	src := escribirMemoriaDorada(t, root, "dorado", paginaDe('A'), paginaDe('B'))
+	fuera := filepath.Join(root, "diff")
+	escribirPaginas(t, fuera, nil, paginaDe('1'))
+	if _, err := a.memoriaInstancia(context.Background(), "dorado", src, fuera, "una", 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	dentro := filepath.Join(a.dir, "diff")
+	escribirPaginas(t, dentro, nil, paginaDe('1'))
+
+	libre = libreMinimaAlmacen
+	var lleno *errAlmacenLleno
+	if _, err := a.memoriaInstancia(context.Background(), "dorado", src, fuera, "dos", 0, nil); !errors.As(err, &lleno) {
+		t.Errorf("copiando sin sitio: %v", err)
+	}
+	ruta, err := a.memoriaInstancia(context.Background(), "dorado", src, dentro, "dos", 0, nil)
+	if err != nil {
+		t.Fatalf("clonando sin sitio: %v", err)
+	}
+	if err := os.Chmod(ruta, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for diff, quiere := range map[string]bool{fuera: false, dentro: true} {
+		f, err := os.Open(diff)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = a.actualizarMemoria(context.Background(), "dos", f, []tramo{{pagina, 2 * pagina}})
+		f.Close()
+		if (err == nil) != quiere {
+			t.Errorf("actualizarMemoria desde %s: %v", diff, err)
+		}
+	}
+}

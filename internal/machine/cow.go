@@ -526,6 +526,20 @@ func (a *almacenCoW) sinCandado(n int64, f func() error) error {
 	return f()
 }
 
+// asigna es cuánto ocupa en el almacén escribir n bytes sacados de src: nada si
+// src ya vive en él, porque se clonan (aplicarDiff).
+func (a *almacenCoW) asigna(src string, n int64) int64 {
+	dir, err := filepath.EvalSymlinks(a.dir)
+	if err != nil {
+		return n
+	}
+	real, err := filepath.EvalSymlinks(src)
+	if err != nil || !strings.HasPrefix(real, dir+string(filepath.Separator)) {
+		return n
+	}
+	return 0
+}
+
 // vigenciaLibre es cuánto vale una lectura del espacio libre del almacén para
 // las altas de una ráfaga.
 const vigenciaLibre = 100 * time.Millisecond
