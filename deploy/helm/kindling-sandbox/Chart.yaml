@@ -4,6 +4,6 @@ description: Operador de Kubernetes (CRD Sandbox) y, opcionalmente, gateway de s
 type: application
 version: 0.1.0
 # Tag por defecto de las imágenes; debe coincidir con la release de kindling desplegada.
-appVersion: "v1.0.0-rc.2"
+appVersion: "v1.0.0-rc.3"
 home: https://github.com/juan52878911/kindling
 keywords: [kindling, sandbox, microvm, operator]

@@ -84,7 +84,7 @@ dice en vez de pisarlos. Las `-rc` no llegan al tap: cada release adjunta su
 fórmula (`kling.rb`) para instalar esa versión concreta:
 
 ```sh
-curl -fsSLO https://github.com/juan52878911/kindling/releases/download/v1.0.0-rc.2/kling.rb
+curl -fsSLO https://github.com/juan52878911/kindling/releases/download/v1.0.0-rc.3/kling.rb
 brew install --formula ./kling.rb
 ```
 

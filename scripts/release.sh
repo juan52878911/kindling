@@ -113,9 +113,10 @@ esac
 # fija (KLING_VERSION, o --tag con sudo) y tiene que ser ESTA; una estable sí lo es, y no puede
 # seguir fijando ninguna (instalaría una versión vieja). Se mira antes que nada
 # más caro: olvidarlo publica un README que manda a una versión que no es.
+# El `--tag vX.Y.Z` de la prosa no es un pin: una versión empieza por número.
 for F in README.md README.es.md; do
     [ -f "$F" ] || continue
-    for PIN in $(grep -oE '(KLING_VERSION=|--tag )v[^ `"]*' "$F" | sed -E 's/^(KLING_VERSION=|--tag )//' | sort -u); do
+    for PIN in $(grep -oE '(KLING_VERSION=|--tag )v[0-9][^ `"]*' "$F" | sed -E 's/^(KLING_VERSION=|--tag )//' | sort -u); do
         case "$VERSION" in
             *-*) [ "$PIN" = "$VERSION" ] && continue
                  echo "$F pins $PIN but this release is $VERSION: change the pin in the install blocks of README.md and README.es.md first" >&2 ;;
