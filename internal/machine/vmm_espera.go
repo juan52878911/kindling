@@ -60,6 +60,8 @@ type vmmEspera struct {
 	binario os.FileInfo
 	almacen os.FileInfo // su directorio en el almacén al lanzarlo; nil: no estaba montado
 	soltar  func()      // la reserva de su directorio
+	deThaw  bool        // el repuesto de una congelada (vmm_repuesto.go)
+	desde   time.Time
 }
 
 // vmmsEspera es el estado del VMM en espera de un Manager. por lo tiene desde
@@ -70,6 +72,11 @@ type vmmsEspera struct {
 	preparando bool
 	cerrado    bool
 	luego      *time.Timer
+
+	// Los de las congeladas (vmm_repuesto.go).
+	thaw    map[string]*vmmEspera
+	turno   sync.Mutex     // se lanzan de uno en uno
+	enVuelo sync.WaitGroup // los que se están lanzando
 }
 
 // reponerVMMEsperaLuego es reponerVMMEspera cuando lleve demoraVMMEspera sin
@@ -182,6 +189,10 @@ func (m *Manager) sacarVMMEspera(id string) *vmmEspera {
 	e := &m.vmmEspera
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if v := e.thaw[id]; v != nil {
+		delete(e.thaw, id)
+		return v
+	}
 	v := e.por[id]
 	delete(e.por, id)
 	return v
@@ -195,7 +206,11 @@ func (m *Manager) tomarVMMEspera(id string, n *knet.Net) *vmmEspera {
 		return nil
 	}
 	v.soltar()
-	if motivo := m.vmmEsperaNoVale(id, n, v); motivo != "" {
+	motivo := m.vmmEsperaNoVale(id, n, v)
+	if motivo == "" && v.deThaw {
+		motivo = m.estrenarRepuesto(id)
+	}
+	if motivo != "" {
 		log.Printf("%s: not using its spare VMM: %s", shortID(id), motivo)
 		m.matarVMMEspera(id, v)
 		return nil
@@ -268,10 +283,14 @@ func (m *Manager) limpiarVMMEspera(id string) {
 }
 
 func (m *Manager) matarVMMEspera(id string, v *vmmEspera) {
+	murio := true
 	if v.proc.Kill() == nil {
-		waitGone(v.pid, 2*time.Second)
+		murio = waitGone(v.pid, 2*time.Second)
 	}
 	_ = v.proc.Release()
+	if v.deThaw {
+		m.olvidarRepuesto(id, murio)
+	}
 	if err := m.borrarJail(id); err != nil {
 		log.Printf("warning: %v", err)
 	}

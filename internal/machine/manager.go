@@ -3421,6 +3421,7 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	apuntada := make(chan struct{})
 	defer close(apuntada)
 	go func() {
+		defer m.repuestoLuego(mc.ID) // con el cerrojo ya suelto
 		defer soltar()
 		defer func() { <-apuntada }()
 		defer func() {
@@ -4254,7 +4255,10 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 	}
 	vivo := m.vmmVivoDe(mc.ID, append(pistas, mc.PID)...)
 	crono.marca(&crono.p.CheckMS)
-	if vivo > 0 && m.esVMMDeCongelado(mc.ID, vivo) {
+	conRepuesto := vivo > 0 && m.esRepuesto(mc.ID, vivo)
+	if conRepuesto {
+		vivo = 0 // sin invitado: lo toma spawnJailed (vmm_repuesto.go)
+	} else if vivo > 0 && m.esVMMDeCongelado(mc.ID, vivo) {
 		if err := m.thawVMMViejo(mc, vivo); err != nil {
 			return nil, err
 		}
@@ -4507,10 +4511,10 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 	}
 	var enCg bool
 	// esperarSello es el resultado de retirar el sello del volcado (P2), que
-	// corre a la vez que el spawn; intentoCarga, si ya se pidió el
-	// LoadSnapshot (desde ahí, si el sello vuelve lo decide su error).
+	// corre a la vez que el spawn; pudoCorrer, si ya se pidió algo que reanuda
+	// al invitado (desde ahí, si el sello vuelve lo decide su error).
 	var esperarSello func() error
-	var intentoCarga bool
+	var pudoCorrer bool
 
 	// abortar es la única salida de error a partir de aquí.
 	//
@@ -4523,9 +4527,9 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 	// detectaba porque el proceso existe de verdad.
 	abortar := func(err error) (*api.Machine, error) {
 		cortarPrecarga()
-		// Sin cargar nada, el volcado sigue valiendo: si el sello ya se
-		// retiró en paralelo con el spawn, vuelve a su sitio.
-		if esperarSello != nil && !intentoCarga && esperarSello() == nil {
+		// Si el invitado no ha corrido, el volcado sigue valiendo: si el sello
+		// ya se retiró en paralelo con el spawn, vuelve a su sitio.
+		if esperarSello != nil && !pudoCorrer && esperarSello() == nil {
 			if rerr := restaurarSello(dir); rerr != nil {
 				log.Printf("warning: thaw: %s: couldn't restore the seal of its memory dump: %v", mc.Name, rerr)
 			}
@@ -4627,11 +4631,21 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 	// rename durable (volcadoEnCurso) y, si no se puede, no se carga nada.
 	// Las barreras del host se comprobaron en paralelo: aquí se espera su
 	// resultado, antes de cargar y reanudar al invitado.
-	if err := esperarHost(); err != nil {
-		return abortar(err)
+	antesDeCorrer := func() error {
+		if err := esperarHost(); err != nil {
+			return err
+		}
+		if err := esperarSello(); err != nil {
+			return fmt.Errorf("machine %q can't be thawed: couldn't retire the seal of its memory dump before loading it (is the disk full?): %w", mc.Name, err)
+		}
+		return nil
 	}
-	if err := esperarSello(); err != nil {
-		return abortar(fmt.Errorf("machine %q can't be thawed: couldn't retire the seal of its memory dump before loading it (is the disk full?): %w", mc.Name, err))
+	// Con un repuesto no hay arranque del VMM que tape el fsync del sello: se
+	// carga en pausa a la vez, y se espera antes de reanudar.
+	if !conRepuesto {
+		if err := antesDeCorrer(); err != nil {
+			return abortar(err)
+		}
 	}
 	if descomp != nil {
 		if err := descomp.esperar(); err != nil {
@@ -4642,25 +4656,34 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 		crono.marca(&crono.p.MemoryMS)
 	}
 	// macOS: las rutas del daemon, para que el VMM no abra las del snap.file
-	// (reapuntar.go). En Linux, nil. Antes de intentoCarga: un fallo aquí no
+	// (reapuntar.go). En Linux, nil. Antes de pudoCorrer: un fallo aquí no
 	// ha cargado nada.
 	rp, err := m.reapuntarDe(ctx, c, pid, func() (*fc.Repoint, error) { return m.rutasDelThaw(mc) })
 	if err != nil {
 		return abortar(err)
 	}
-	intentoCarga = true
+	pudoCorrer = !conRepuesto
 	start := time.Now()
 	// Con seguimiento: el siguiente freeze vuelca solo lo escrito desde ahora y
 	// lo funde con el diff que ya hay, o arma con ello el volcado completo.
 	seguir := base != "" || congelarEnDiff()
-	if err := c.ConPlazo(plazoVolcado(max(mc.MemMiB, mc.MemMaxMiB))).LoadSnapshotRepoint(ctx, snapPath, memPath, true, seguir, rp); err != nil {
+	err = c.ConPlazo(plazoVolcado(max(mc.MemMiB, mc.MemMaxMiB))).LoadSnapshotRepoint(ctx, snapPath, memPath, !conRepuesto, seguir, rp)
+	if err == nil && conRepuesto {
+		if err := antesDeCorrer(); err != nil {
+			return abortar(err)
+		}
+		pudoCorrer = true
+		err = c.Resume(ctx)
+	}
+	if err != nil {
 		// Un 507 de kling-hv (sin cupo de VMs) es falta de capacidad.
 		err = sinCapacidadVMM(err)
 		// Si el VMM contestó con un error, no cargó: el invitado no corrió y el
 		// volcado sigue describiendo su disco, así que recupera su sello. Sin
 		// respuesta (un plazo, el socket cortado) no se sabe si reanudó y se
-		// queda sin sello: falla cerrado.
-		if errorDelVMM(err) {
+		// queda sin sello: falla cerrado. (Si no llegó a pedirse, lo devuelve
+		// abortar.)
+		if pudoCorrer && errorDelVMM(err) {
 			if rerr := restaurarSello(dir); rerr != nil {
 				log.Printf("warning: thaw: %s: couldn't restore the seal of its memory dump after a failed load: %v", mc.Name, rerr)
 			}
@@ -5235,6 +5258,7 @@ func (m *Manager) killMachine(id string, flush, conservaDisco bool) (murio bool)
 		// tiene PID 0 aunque su VMM siga ahí. Darlo por muerto dejaba que el
 		// Start de después lanzase otro sobre el mismo overlay.
 		m.stopShares(id)
+		m.descartarRepuesto(id)
 		return m.matarVMMDeCongelado(id)
 	}
 	pid := mc.PID

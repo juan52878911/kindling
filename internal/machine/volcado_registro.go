@@ -462,7 +462,9 @@ func (m *Manager) aplicarRegistrosPendientes() {
 			continue
 		}
 		log.Printf("warning: %s: couldn't finish its last freeze from its log: %v", shortID(id), err)
-		if m.vmmVivoDe(id) > 0 {
+		// El que apuntó un freeze terminado (o el repuesto de su thaw) no tiene
+		// nada que reanudar: el registro es la única copia de esa memoria.
+		if pid := m.vmmVivoDe(id); pid > 0 && pid != pidCongeladoApuntado(filepath.Dir(r)) {
 			if err := borrarRegistro(filepath.Dir(r)); err != nil {
 				log.Printf("warning: %s: couldn't drop the freeze log either: %v", shortID(id), err)
 			}

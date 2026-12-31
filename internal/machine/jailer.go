@@ -333,12 +333,23 @@ func (m *Manager) jailerArgv(id string, netnsPath string) ([]string, error) {
 // VMM recién lanzado se mata.
 func (m *Manager) spawnJailed(id string, n *knet.Net, cg *os.File, poblar func() error) (int, string, bool, error) {
 	if v := m.tomarVMMEspera(id, n); v != nil {
-		if err := poblar(); err != nil {
+		err := poblar()
+		if err == nil && v.deThaw {
+			err = m.montarAlmacenEnVMM(id, v.pid)
+		}
+		if err != nil {
 			_ = syscall.Kill(v.pid, syscall.SIGKILL)
 			return 0, "", false, err
 		}
 		return v.pid, v.sock, v.enCg && cg != nil, nil
 	}
+	return m.lanzarEnjaulado(id, n, cg, consolaVMM, func(pid int) error { return m.montarAlmacenEnVMM(id, pid) }, poblar)
+}
+
+// lanzarEnjaulado es spawnJailed lanzando siempre un VMM nuevo. consola es el
+// fichero del directorio de la máquina que recibe su salida; montar mete en su
+// jaula lo que no entra por enlaces, con el VMM ya encerrado.
+func (m *Manager) lanzarEnjaulado(id string, n *knet.Net, cg *os.File, consola string, montar func(pid int) error, poblar func() error) (int, string, bool, error) {
 	// jailer canonicaliza --chroot-base-dir antes de nada, así que tiene que
 	// existir. Si no se crea aquí, el primero en crearlo era el propio jailer
 	// (al hacer firecracker/<id>), y el segundo de dos arranques a la vez en
@@ -359,7 +370,7 @@ func (m *Manager) spawnJailed(id string, n *knet.Net, cg *os.File, poblar func()
 		return 0, "", false, err
 	}
 
-	logf, err := abrirConsola(m.dir(id))
+	logf, err := abrirConsolaEn(m.dir(id), consola)
 	if err != nil {
 		return 0, "", false, err
 	}
@@ -396,7 +407,7 @@ func (m *Manager) spawnJailed(id string, n *knet.Net, cg *os.File, poblar func()
 	}
 	if errPoblar == nil {
 		// jailer apunta el pid con el hijo ya encerrado.
-		errPoblar = m.montarAlmacenEnVMM(id, pid)
+		errPoblar = montar(pid)
 	}
 	if errPoblar != nil {
 		_ = syscall.Kill(pid, syscall.SIGKILL)
