@@ -20,8 +20,15 @@ import (
 // sabría si lo que falta es quitarla: ahí el volcado sin sello sigue sin valer.
 // Donde no se pueda poner (macOS, un daemon sin root) todo queda como sin ella.
 
-// dirSinCorrer guarda las marcas. Variable para los tests.
-var dirSinCorrer = "/run/kindling/thaws"
+// dirSinCorrer guarda las marcas; vacío, no las hay. Es de root: a un daemon sin
+// root, las de otro le darían un error de permisos que no dice nada de sus
+// volcados. Variable para los tests.
+var dirSinCorrer = func() string {
+	if os.Geteuid() != 0 {
+		return ""
+	}
+	return "/run/kindling/thaws"
+}()
 
 // cargaEnPausa dice si un thaw puede cargar en pausa y reanudar aparte. En macOS
 // se carga siempre con el sello ya retirado.
@@ -47,10 +54,9 @@ func marcaSinCorrerDe(sello []byte) ([]byte, error) {
 // retirarSelloSinCorrer es retirarSello con la marca puesta antes. Que no se
 // pueda poner no impide el thaw.
 func retirarSelloSinCorrer(dir string) error {
-	p := rutaSinCorrer(dir)
-	if sello, err := os.ReadFile(filepath.Join(dir, marcaOK)); err == nil {
+	if sello, err := os.ReadFile(filepath.Join(dir, marcaOK)); err == nil && dirSinCorrer != "" {
 		if b, err := marcaSinCorrerDe(sello); err == nil && os.MkdirAll(dirSinCorrer, 0o700) == nil {
-			_ = os.WriteFile(p, b, 0o600)
+			_ = os.WriteFile(rutaSinCorrer(dir), b, 0o600)
 		}
 	}
 	return retirarSello(dir)
@@ -59,6 +65,9 @@ func retirarSelloSinCorrer(dir string) error {
 // quitarSinCorrer va justo antes de que el invitado pueda correr: si no se puede
 // quitar, no corre.
 func quitarSinCorrer(dir string) error {
+	if dirSinCorrer == "" {
+		return nil
+	}
 	if err := os.Remove(rutaSinCorrer(dir)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -68,6 +77,9 @@ func quitarSinCorrer(dir string) error {
 // selloSinCorrer dice si el volcado de dir perdió su sello en un thaw cuyo
 // invitado no llegó a correr.
 func selloSinCorrer(dir string) (bool, error) {
+	if dirSinCorrer == "" {
+		return false, nil
+	}
 	marca, err := os.ReadFile(rutaSinCorrer(dir))
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
@@ -87,6 +99,9 @@ func selloSinCorrer(dir string) (bool, error) {
 // devolverSinCorrer deja como estaba el volcado de un thaw cortado antes de
 // que su invitado corriera, y dice si era el caso.
 func devolverSinCorrer(dir string) (bool, error) {
+	if dirSinCorrer == "" {
+		return false, nil
+	}
 	if _, err := os.Lstat(rutaSinCorrer(dir)); errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}

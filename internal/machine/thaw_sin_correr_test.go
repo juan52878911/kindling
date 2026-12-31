@@ -126,3 +126,20 @@ func TestSelladoOEnDudaSinDescriptores(t *testing.T) {
 		t.Error("con un registro que no se puede leer, no duda")
 	}
 }
+
+// Un daemon sin root no usa marcas, y las de otro no le hacen dudar.
+func TestSinCorrerSinRoot(t *testing.T) {
+	usarDirSinCorrer(t)
+	dirSinCorrer = ""
+	dir := t.TempDir()
+	volcadoSellado(t, dir)
+	if err := errors.Join(retirarSelloSinCorrer(dir), quitarSinCorrer(dir)); err != nil {
+		t.Fatal(err)
+	}
+	if hay, err := devolverSinCorrer(dir); hay || err != nil {
+		t.Errorf("devolvió %v (%v)", hay, err)
+	}
+	if err := volcadoValido(dir, nil); !errors.Is(err, errVolcadoIncompleto) {
+		t.Errorf("sin marca y sin sello: %v", err)
+	}
+}
