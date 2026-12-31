@@ -141,6 +141,36 @@ func volcadoEnCurso(dir string) error {
 // marca llega al disco antes de que el invitado vacíe el suyo.
 func retirarSello(dir string) error { return volcadoEnCurso(dir) }
 
+// invalidarVolcado retira el sello, y el registro, del volcado de dir antes de reanudar a un
+// invitado que quedó en pausa: en cuanto corra, esa memoria ya no es la de su
+// disco. Donde no hay nada que se pueda restaurar no escribe, y así con el disco
+// lleno la máquina se reanuda igual.
+func invalidarVolcado(dir string) error {
+	_, err := os.Lstat(filepath.Join(dir, marcaOK))
+	if errors.Is(err, os.ErrNotExist) && errors.Is(volcadoValido(dir, nil), errVolcadoIncompleto) {
+		return nil
+	}
+	if err := retirarSello(dir); err != nil {
+		return err
+	}
+	return borrarRegistro(dir)
+}
+
+// selladoOEnDuda dice si el volcado de dir lleva sello, o registro, y vale o no
+// se pudo comprobar (un EIO pasajero, un sello de un kling más nuevo). Reanudar a
+// un invitado por esa duda dejaría su memoria vieja sellada junto a un disco que
+// avanza.
+func selladoOEnDuda(dir string, congelada *time.Time) bool {
+	if errors.Is(volcadoValido(dir, congelada), errVolcadoIncompleto) {
+		return false
+	}
+	if _, err := os.Lstat(filepath.Join(dir, marcaOK)); !errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	hay, err := registroValido(dir)
+	return hay || err != nil
+}
+
 // restaurarSello deshace retirarSello cuando el volcado no llegó a cargarse
 // (el VMM rechazó el LoadSnapshot): la marca en curso que dejó el rename ES el
 // sello de antes, y vuelve a su sitio. Si la marca no lleva un sello (el

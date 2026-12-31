@@ -958,7 +958,8 @@ const estadoNoArrancado = "Not started"
 // previaReadopcion es lo que readoptable necesita saber de un VMM en pausa
 // que figura despierto, mirado antes de tomar m.mu (prepararReadopcion).
 type previaReadopcion struct {
-	// sellado: su volcado sigue sellado y vale; no se reanuda.
+	// sellado: su volcado sigue sellado y vale, o no se pudo comprobar; no se
+	// reanuda.
 	sellado bool
 	// selloDevuelto: su VMM no llegó a arrancar (estadoNoArrancado) en un
 	// thaw y el sello que este retiró volvió a su sitio (restaurarSello).
@@ -1068,13 +1069,15 @@ func (m *Manager) prepararReadopcion(live map[string]int, estados map[string]str
 		go func() {
 			defer wg.Done()
 			var p previaReadopcion
-			if existe(filepath.Join(c.dir, marcaOK)) && volcadoValido(c.dir, c.congelada) == nil {
+			if selladoOEnDuda(c.dir, c.congelada) {
 				p.sellado = true
 			} else {
 				m.olvidarDiffBase(c.id)
-				ctx, cancel := context.WithTimeout(context.Background(), plazoEstadoVMM)
-				p.errReanudar = m.clienteReconcile(c.id, c.pid).Resume(ctx)
-				cancel()
+				if p.errReanudar = invalidarVolcado(c.dir); p.errReanudar == nil {
+					ctx, cancel := context.WithTimeout(context.Background(), plazoEstadoVMM)
+					p.errReanudar = m.clienteReconcile(c.id, c.pid).Resume(ctx)
+					cancel()
+				}
 				p.reanudado = true
 			}
 			mu.Lock()
