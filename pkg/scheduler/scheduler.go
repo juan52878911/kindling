@@ -71,6 +71,13 @@ func aliveAddr(addr string) bool {
 	if err != nil {
 		return false
 	}
+	// RST en vez de FIN: se marca una vez por petición de sesión, y cada cierre
+	// normal deja un TIME_WAIT (30-60 s) hacia el mismo invitado. A unos cientos
+	// de peticiones por segundo se acababan los puertos efímeros, el dial
+	// fallaba y una instancia sana se daba por muerta.
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.SetLinger(0)
+	}
 	conn.Close()
 	return true
 }
