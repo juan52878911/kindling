@@ -162,7 +162,7 @@ func TestRegistroQueNoSeEntiende(t *testing.T) {
 		}
 		b := bytes.Replace(bueno, []byte(de), []byte(a), 1)
 		fin := len(b) - 4
-		binary.LittleEndian.PutUint32(b[fin:], crc32.Checksum(b[:fin], tablaRegistro))
+		binary.LittleEndian.PutUint32(b[fin:], crc32.Checksum(b[:fin], tablaCRC32C()))
 		if err := os.WriteFile(ruta, b, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -283,7 +283,7 @@ func TestReconcileNoBorraElRegistroQueNoSabeLeer(t *testing.T) {
 				}
 				b = bytes.Replace(b, []byte(`{"schema":1,"id"`), []byte(`{"schema":9,"id"`), 1)
 				fin := len(b) - 4
-				binary.LittleEndian.PutUint32(b[fin:], crc32.Checksum(b[:fin], tablaRegistro))
+				binary.LittleEndian.PutUint32(b[fin:], crc32.Checksum(b[:fin], tablaCRC32C()))
 				if err := os.WriteFile(ruta, b, 0o600); err != nil {
 					t.Fatal(err)
 				}

@@ -44,10 +44,7 @@ const (
 	registroMaxCabecera = 8 << 20
 )
 
-var (
-	magiaRegistro = [8]byte{'K', 'L', 'R', 'E', 'G', '\r', '\n', 0}
-	tablaRegistro = crc32.MakeTable(crc32.Castagnoli)
-)
+var magiaRegistro = [8]byte{'K', 'L', 'R', 'E', 'G', '\r', '\n', 0}
 
 // errRegistroCortado es un registro sin acabar o dañado: ese freeze no terminó.
 var errRegistroCortado = errors.New("the freeze log is incomplete")
@@ -124,7 +121,7 @@ func escribirRegistro(ctx context.Context, dir string, h cabeceraRegistro, snap,
 			_ = borrarRegistro(dir)
 		}
 	}()
-	suma := crc32.New(tablaRegistro)
+	suma := crc32.New(tablaCRC32C())
 	w := io.MultiWriter(f, suma)
 	pre := binary.LittleEndian.AppendUint32(magiaRegistro[:len(magiaRegistro):len(magiaRegistro)], uint32(len(cab)))
 	if _, err := w.Write(append(pre, cab...)); err != nil {
@@ -216,7 +213,7 @@ func leerRegistro(f *os.File) (*cabeceraRegistro, io.Reader, error) {
 	if n > registroMaxCabecera || previa+n+cola > fi.Size() {
 		return nil, nil, errRegistroCortado
 	}
-	suma, fin := crc32.New(tablaRegistro), fi.Size()-cola
+	suma, fin := crc32.New(tablaCRC32C()), fi.Size()-cola
 	if _, err := io.Copy(suma, io.NewSectionReader(f, 0, fin)); err != nil {
 		return nil, nil, err
 	}

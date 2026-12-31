@@ -27,10 +27,7 @@ import (
 // descompresor: 64 MiB es lo que usa xz -9 (dpkg-deb y Debian usan -6, 8 MiB).
 const MaxDict = 64 << 20
 
-var (
-	errFormat = errors.New("xz: invalid format")
-	crc64Tab  = crc64.MakeTable(crc64.ECMA)
-)
+var errFormat = errors.New("xz: invalid format")
 
 // Reader descomprime un flujo .xz.
 type Reader struct {
@@ -210,7 +207,7 @@ func (x *Reader) newBlock(first byte) (*blockReader, error) {
 	case 1:
 		hh = crc32.NewIEEE()
 	case 4:
-		hh = crc64.New(crc64Tab)
+		hh = crc64.New(crc64.MakeTable(crc64.ECMA))
 	case 10:
 		hh = sha256.New()
 	}
