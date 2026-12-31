@@ -1264,8 +1264,11 @@ for k, v in (("PGHOST", d.hostname), ("PGPORT", d.port), ("PGUSER", u.unquote(d.
     [ "$out" = "0" ] && ok "fork: the child does not inherit kling db role roles" || bad "ro roles in the child" "0" "$out"
     if [ -n "$ROPW" ] && command -v psql >/dev/null; then
       out=$(dbrosql e2e_agent "$ROPW" "$child" "SELECT 1")
-      rechazo_clave "$out" && ok "fork: the source's ro role password does not get into the child" \
-        || bad "ro role password in the child" "password authentication failed" "$out"
+      # Como en 90: la hija perdió también la línea de pg_hba.conf del rol, y si
+      # el servidor ya la releyó rechaza antes de mirar la clave.
+      { rechazo_clave "$out" || { contiene "$out" "no pg_hba.conf entry for host" && contiene "$out" 'user "e2e_agent"'; }; } \
+        && ok "fork: the source's ro role password does not get into the child" \
+        || bad "ro role password in the child" "password authentication failed or no pg_hba.conf entry for e2e_agent" "$out"
     fi
     ALL="$ALL $(dbpw "$child")"
     dbk rm "$child" >/dev/null 2>&1
