@@ -16,7 +16,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/juan52878911/kindling/internal/esquema"
 	"github.com/juan52878911/kindling/internal/fc"
 	knet "github.com/juan52878911/kindling/internal/net"
 	"github.com/juan52878911/kindling/pkg/api"
@@ -185,6 +184,7 @@ func (m *Manager) reconciliarEstado() (resyncPendientes []string, limpieza *limp
 			// cmd.Wait (ver esperarVMM). Nunca llama a nada en el acto, así
 			// que vale con m.mu tomado.
 			m.vigilarAdoptado(mc.ID, pid)
+			m.retirarVolcadoRAM(mc.ID, pid)
 			// Su netns y reglas sobrevivieron al daemon, pero el resolver dinámico
 			// del modo allowlist es una goroutine nuestra y murió con nosotros.
 			// Reanudarlo, o su DNS (DNATeado a un puerto sin nadie) se quedaría mudo.
@@ -268,8 +268,8 @@ func (m *Manager) reconciliarEstado() (resyncPendientes []string, limpieza *limp
 			// dejaba varada, con un thaw que siempre falla; es lo mismo que una
 			// running sin proceso, y va a stopped (o a failed, si su overlay
 			// desechable pudo quedar a medias). El volcado, que ya no carga
-			// nadie, se retira como en Stop; uno de un kling más nuevo no se
-			// toca (no está roto, este no lo sabe leer).
+			// nadie, se retira como en Stop; uno de un kling más nuevo, o que
+			// ahora mismo no se puede leer, no se toca (nadie dice que esté roto).
 			//
 			// Solo si el volcado ESTÁ y no vale (sello retirado, volcado a
 			// medias): una warm sin snap.file ni mem.file no es ese caso, y
@@ -278,7 +278,7 @@ func (m *Manager) reconciliarEstado() (resyncPendientes []string, limpieza *limp
 			hayVolcado := existe(filepath.Join(dir, "snap.file")) &&
 				(existe(filepath.Join(dir, "mem.file")) || existe(filepath.Join(dir, memComprimida)))
 			if mc.State == api.StateWarm && hayVolcado {
-				if err := volcadoValido(dir, mc.FrozenAt); err != nil && !esquema.EsMasNuevo(err) {
+				if err := volcadoValido(dir, mc.FrozenAt); errors.Is(err, errVolcadoIncompleto) {
 					ahora := time.Now()
 					if fallidaTrasCorte(mc, arranque, conArranque) {
 						log.Printf("reconcile: %s (%s) is warm without a usable memory dump and its disposable overlay may be incomplete: failed",
@@ -1120,13 +1120,13 @@ func (m *Manager) hasSnapshot(id string) bool {
 	// No basta con que los ficheros existan: un volcado interrumpido también
 	// los deja. Ver volcado.go. Sin FrozenAt: aquí la máquina figura running o
 	// paused, y el de una pausa no dice cuándo se escribió el volcado.
-	if err := volcadoValido(m.dir(id), nil); err != nil {
-		if !errors.Is(err, errVolcadoIncompleto) || !strings.Contains(err.Error(), "missing") {
-			log.Printf("reconcile: %s: %v", shortID(id), err)
-		}
-		return false
+	//
+	// Uno que no se pudo mirar cuenta como que sí: Thaw lo comprueba otra vez.
+	err := volcadoValido(m.dir(id), nil)
+	if err != nil && (!errors.Is(err, errVolcadoIncompleto) || !strings.Contains(err.Error(), "missing")) {
+		log.Printf("reconcile: %s: %v", shortID(id), err)
 	}
-	return true
+	return !errors.Is(err, errVolcadoIncompleto)
 }
 
 // watch vigila periódicamente que lo que decimos que corre, corra de verdad.

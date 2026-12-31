@@ -172,6 +172,11 @@ type Manager struct {
 	// sinUnica: aquí no se puede montar un fichero en un VMM ya lanzado, así
 	// que los snapshots por imagen conservan su original (cow_unica.go).
 	sinUnica atomic.Bool
+	// sinMontajes: aquí no se puede montar nada en un VMM ya lanzado; el
+	// almacén entra en la jaula por la tabla del anfitrión (prepararBindsJail).
+	sinMontajes atomic.Bool
+	// ramVolcados es la RAM apartada por los freezes en curso (volcado_ram.go).
+	ramVolcados ramVolcados
 
 	bus  *events.Bus
 	mu   sync.RWMutex
@@ -3053,6 +3058,10 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	// planificador no debe enrutar a una máquina en pausa.
 	quitarTransicion := m.marcarTransicion(mc.ID, api.TransitionFreezing)
 	pendiente := false
+	// Lo último de todo: hasta aquí la limpieza en segundo plano no suelta el
+	// cerrojo de la máquina.
+	apuntada := make(chan struct{})
+	defer close(apuntada)
 	defer func() {
 		if !pendiente {
 			quitarTransicion()
@@ -3131,17 +3140,9 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	//
 	// A la vez, la marca de que lo que haya en disco deja de valer hasta el sello
 	// final: si el daemon muere a mitad del volcado, reconcile y Thaw lo sabrán
-	// (volcado.go). Tiene que estar en disco antes de que haya nada del volcado en
-	// dir (marcado).
+	// (volcado.go). Tiene que estar en disco antes de la pausa.
 	var errMarca error
 	esperarMarca := enParalelo(func() { errMarca = volcadoEnCurso(dir) })
-	marcado := func() error {
-		esperarMarca()
-		if errMarca != nil {
-			return fmt.Errorf("marking the freeze as in progress: %w", errMarca)
-		}
-		return nil
-	}
 	m.flushVolume(mc, true)
 	traza.paso("flush")
 
@@ -3199,9 +3200,16 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 		}
 	}
 
+	// Con el disco lleno la marca falla, y tiene que ser aquí: el volcado
+	// diferencial pone a cero el mapa de sucias aunque luego no sirva.
+	esperarMarca()
+	if errMarca != nil {
+		return nil, fmt.Errorf("marking the freeze as in progress: %w", errMarca)
+	}
+	traza.paso("marca")
+
 	start := time.Now()
 	if err := c.Pause(ctx); err != nil {
-		_ = marcado()
 		// Nada se volcó, pero la marca de volcado en curso ya está y la pausa
 		// pudo llegar al VMM aunque la respuesta no (un ctx cortado): sin
 		// reanudar, se quedaba pausada figurando como running, como tras un
@@ -3235,16 +3243,8 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 			}
 			traza.paso("tmpfs")
 		}
-		if ram == nil {
-			verr = marcado()
-		}
-		if verr == nil {
-			verr = lento.SnapshotDiff(ctx, aSnap, aMem)
-		}
-		if ram != nil {
-			verr = errors.Join(verr, marcado())
-		}
-	} else if verr = marcado(); verr == nil {
+		verr = lento.SnapshotDiff(ctx, aSnap, aMem)
+	} else {
 		if previa != nil {
 			if err := lento.SnapshotDiff(ctx, snapPath, memPath); err != nil {
 				log.Printf("freeze %s: couldn't dump only what changed, dumping all its memory: %v", mc.Name, err)
@@ -3417,9 +3417,6 @@ func (m *Manager) freezeSi(ctx context.Context, ref string, sigue func(*api.Mach
 	}
 	traza.paso("vmm")
 	traspasado = true
-	// El cerrojo no se suelta antes de que la máquina conste congelada (abajo).
-	apuntada := make(chan struct{})
-	defer close(apuntada)
 	go func() {
 		defer m.repuestoLuego(mc.ID) // con el cerrojo ya suelto
 		defer soltar()
@@ -4325,7 +4322,7 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 	}
 	// Un volcado a medias no se carga: fallaría con un error de Firecracker que
 	// no señala a ninguna parte, o peor, arrancaría un invitado corrupto.
-	if err := volcadoValido(dir, mc.FrozenAt); esquema.EsMasNuevo(err) {
+	if err := volcadoValido(dir, mc.FrozenAt); err != nil && !errors.Is(err, errVolcadoIncompleto) {
 		return nil, fmt.Errorf("machine %q can't be thawed: %w", mc.Name, err)
 	} else if err != nil {
 		// Sin volcado no hay RAM que cargar, pero el disco sigue: kling stop

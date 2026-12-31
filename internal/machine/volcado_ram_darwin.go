@@ -23,3 +23,7 @@ func (*volcadoRAM) recuperar(context.Context, int, int, string, string, string, 
 func (*volcadoRAM) abrir(string, int) (*os.File, error) { return nil, errors.New("not on macOS") }
 
 func (*volcadoRAM) cerrar(bool, string) {}
+
+type ramVolcados struct{}
+
+func (m *Manager) retirarVolcadoRAM(string, int) {}

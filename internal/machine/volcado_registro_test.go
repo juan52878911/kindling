@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"github.com/juan52878911/kindling/internal/events"
+	"github.com/juan52878911/kindling/pkg/api"
 	"hash/crc32"
 	"os"
 	"path/filepath"
@@ -124,7 +126,7 @@ func TestRegistroDañado(t *testing.T) {
 		if err := os.WriteFile(ruta, b, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if registroValido(dir) {
+		if vale, err := registroValido(dir); vale || err != nil {
 			t.Fatal("un registro dañado pasó por bueno")
 		}
 	}
@@ -166,11 +168,11 @@ func TestRegistroQueNoSeEntiende(t *testing.T) {
 		}
 	}
 	cambiar(`"data":[[4096,8192]]`, `"data":[[4096,8193]]`)
-	if registroValido(dir) {
+	if vale, err := registroValido(dir); vale || err != nil {
 		t.Error("faltan bytes para ese tramo")
 	}
 	cambiar(`"holes":[[8192,12288]]`, `"holes":[[8192,92288]]`)
-	if registroValido(dir) {
+	if vale, err := registroValido(dir); vale || err != nil {
 		t.Error("un tramo se sale de la memoria")
 	}
 	cambiar(`{"schema":1,"id"`, `{"schema":9,"id"`)
@@ -246,5 +248,62 @@ func TestRegistroSinSincronizar(t *testing.T) {
 	}
 	if hayRegistro(dir) {
 		t.Fatal("queda un registro que el disco no confirmó")
+	}
+}
+
+// Un registro que no se puede leer, o de un kling más nuevo, puede ser la única
+// copia de esa memoria: arrancar no lo borra.
+func TestReconcileNoBorraElRegistroQueNoSabeLeer(t *testing.T) {
+	for _, caso := range []struct {
+		nombre string
+		estado api.State
+	}{{"mas nuevo", api.StateWarm}, {"no se lee", api.StateWarm}, {"no se lee", api.StateRunning}} {
+		t.Run(caso.nombre+" "+string(caso.estado), func(t *testing.T) {
+			m, dir, _ := maquinaConRegistro(t, false)
+			m.bus = events.New()
+			ahora := time.Now()
+			mc := m.addForTest(idRegistro)
+			m.mu.Lock()
+			mc.State, mc.FrozenAt, mc.PID = caso.estado, &ahora, 0
+			m.mu.Unlock()
+			// El volcado del freeze anterior, que ya no vale.
+			for _, f := range []string{"snap.file", "mem.file"} {
+				if err := os.WriteFile(filepath.Join(dir, f), []byte("viejo"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := volcadoEnCurso(dir); err != nil {
+				t.Fatal(err)
+			}
+			ruta := filepath.Join(dir, registroVolcado)
+			if caso.nombre == "mas nuevo" {
+				b, err := os.ReadFile(ruta)
+				if err != nil {
+					t.Fatal(err)
+				}
+				b = bytes.Replace(b, []byte(`{"schema":1,"id"`), []byte(`{"schema":9,"id"`), 1)
+				fin := len(b) - 4
+				binary.LittleEndian.PutUint32(b[fin:], crc32.Checksum(b[:fin], tablaRegistro))
+				if err := os.WriteFile(ruta, b, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := errors.Join(os.Remove(ruta), os.Mkdir(ruta, 0o700)); err != nil {
+				t.Fatal(err) // un directorio no se puede leer, ni siendo root
+			}
+			m.reconcile()
+			mc, ok := m.get(idRegistro)
+			if !ok || mc.State != api.StateWarm {
+				t.Errorf("quedó %+v", mc)
+			}
+			if !hayRegistro(dir) || !existe(filepath.Join(dir, "mem.file")) {
+				t.Error("se borró el volcado")
+			}
+			if _, err := m.Thaw(context.Background(), idRegistro); err == nil || errors.Is(err, errVolcadoIncompleto) {
+				t.Errorf("Thaw: %v", err)
+			}
+			if !hayRegistro(dir) {
+				t.Error("Thaw borró el registro")
+			}
+		})
 	}
 }

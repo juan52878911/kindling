@@ -321,13 +321,18 @@ var errVolcadoIncompleto = errors.New("the frozen state is incomplete")
 // volcadoValido dice si el volcado de dir se puede restaurar. congelada es
 // el FrozenAt de la máquina (nil si no consta): de después de selloDesde, el
 // volcado tiene que llevar sello.
+//
+// Solo errVolcadoIncompleto dice que no sirve. Cualquier otro error es que no se
+// pudo mirar (EMFILE, EIO) o que es de un kling más nuevo: nadie borra por él.
 func volcadoValido(dir string, congelada *time.Time) error {
-	if registroValido(dir) {
-		return nil
+	if hay, err := registroValido(dir); hay || err != nil {
+		return err
 	}
 	falta := func(f string) error {
-		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
+		if _, err := os.Stat(filepath.Join(dir, f)); errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("%w: %s is missing", errVolcadoIncompleto, f)
+		} else if err != nil {
+			return err
 		}
 		return nil
 	}
@@ -369,9 +374,12 @@ func volcadoValido(dir string, congelada *time.Time) error {
 	if s.Comprimido != nil {
 		// Solo el tamaño, como con mem.file: la estructura y las sumas de
 		// cada bloque se comprueban al descomprimir (empezarDescompresion).
+		if err := falta(memComprimida); err != nil {
+			return err
+		}
 		fi, err := os.Stat(filepath.Join(dir, memComprimida))
 		if err != nil {
-			return fmt.Errorf("%w: %s is missing", errVolcadoIncompleto, memComprimida)
+			return err
 		}
 		if s.Schema < versionSelloComprimido || fi.Size() != s.Comprimido.Bytes {
 			return fmt.Errorf("%w: the compressed memory dump is %d bytes and should be %d", errVolcadoIncompleto, fi.Size(), s.Comprimido.Bytes)

@@ -563,3 +563,78 @@ func TestRepuestoNoTiraUnFreezePendiente(t *testing.T) {
 		t.Error("con el invitado vivo el registro sobra")
 	}
 }
+
+// Un repuesto no se lanza a costa de la RAM que el host se guarda.
+func TestRepuestoNoSinRAM(t *testing.T) {
+	b := bancoRepuesto(t)
+	t.Setenv("KLING_MIN_FREE_MIB", "500")
+	antes := availableMiB
+	defer func() { availableMiB = antes }()
+	availableMiB = func() int { return 500 + repuestoMiB - 1 }
+	id, _ := b.congelada(t, 1)
+	b.m.prepararRepuesto(id)
+	if b.repuestoDe(id) != nil {
+		t.Fatal("se lanzó sin RAM")
+	}
+	availableMiB = func() int { return 500 + repuestoMiB }
+	b.m.prepararRepuesto(id)
+	if b.repuestoDe(id) == nil {
+		t.Fatal("no se lanzó habiendo RAM")
+	}
+}
+
+// Un host que no deja montar en un VMM ya lanzado (setns o move_mount
+// prohibidos) no se nota: esa máquina y las siguientes van por el bind del host.
+func TestSinPoderMontarEnElVMM(t *testing.T) {
+	if os.Geteuid() != 0 || os.Getenv("KLING_TEST_MOUNTS") != "1" {
+		t.Skip("needs root and KLING_TEST_MOUNTS=1")
+	}
+	for _, conRepuesto := range []bool{false, true} {
+		t.Run(fmt.Sprintf("repuesto=%v", conRepuesto), func(t *testing.T) {
+			b := bancoRepuesto(t)
+			sabe, meter := montajesPropios, meterAlmacen
+			t.Cleanup(func() { montajesPropios, meterAlmacen = sabe, meter })
+			montajesPropios = func() bool { return true }
+			intentos, falla := 0, error(syscall.ESRCH)
+			meterAlmacen = func(int, string, string, uint64) error {
+				intentos++
+				return fmt.Errorf("setns: %w", falla)
+			}
+			b.m.alm = nuevoAlmacen(b.m.root, &Privileges{})
+			lanzar := func(i int) (int, error) {
+				id, n := b.congelada(t, i)
+				d := b.m.alm.dirInstancia(id)
+				if err := errors.Join(os.MkdirAll(d, 0o700), os.WriteFile(filepath.Join(d, "overlay.ext4"), []byte("disco"), 0o600)); err != nil {
+					t.Fatal(err)
+				}
+				if conRepuesto {
+					b.m.prepararRepuesto(id)
+					if (b.repuestoDe(id) != nil) != (i < 3) {
+						t.Errorf("máquina %d: repuesto %v", i, b.repuestoDe(id))
+					}
+				}
+				pid, _, _, err := b.m.spawnJailed(id, n, nil, func() error { return nil })
+				if err == nil {
+					t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL); _ = b.m.borrarJail(id) })
+					if b, rerr := os.ReadFile(filepath.Join(b.m.jailRoot(id), d, "overlay.ext4")); rerr != nil || string(b) != "disco" {
+						t.Errorf("máquina %d: en su jaula %q %v", i, b, rerr)
+					}
+				}
+				return pid, err
+			}
+			// Que muriera el VMM no dice nada del host.
+			if _, err := lanzar(1); !errors.Is(err, syscall.ESRCH) || b.m.sinMontajes.Load() {
+				t.Fatalf("%v, sinMontajes=%v", err, b.m.sinMontajes.Load())
+			}
+			intentos, falla = 0, syscall.EPERM
+			for i := 2; i < 5; i++ {
+				if _, err := lanzar(i); err != nil {
+					t.Fatalf("máquina %d: %v", i, err)
+				}
+			}
+			if intentos != 1 {
+				t.Errorf("%d intentos de montar, quería 1", intentos)
+			}
+		})
+	}
+}

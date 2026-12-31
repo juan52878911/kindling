@@ -465,21 +465,23 @@ func (m *Manager) dirBindJail(id string) string {
 // en el espacio de montajes del propio VMM (montarAlmacenEnVMM). Un montaje en
 // la tabla del anfitrión, que cada systemd relee entera, eran ~50 ms de CPU por
 // ciclo de vida de una máquina.
-func (m *Manager) prepararBindsJail(id string) error {
+//
+// despues dice si queda por montar así.
+func (m *Manager) prepararBindsJail(id string) (despues bool, err error) {
 	src, dst := m.bindAlmacen(id)
 	if src == "" {
-		return nil
+		return false, nil
 	}
 	if err := os.MkdirAll(dst, 0o755); err != nil {
-		return err
+		return false, err
 	}
-	if montajesPropios() {
-		return nil
+	if m.montaEnVMM() {
+		return true, nil
 	}
 	if err := syscall.Mount(src, dst, "", syscall.MS_BIND, ""); err != nil {
-		return fmt.Errorf("binding the overlay of %s from the copy-on-write store into its jail: %w", shortID(id), err)
+		return false, fmt.Errorf("binding the overlay of %s from the copy-on-write store into its jail: %w", shortID(id), err)
 	}
-	return nil
+	return false, nil
 }
 
 // bindAlmacen dice qué directorio del almacén ve la máquina id y dónde cae en su
@@ -499,14 +501,31 @@ func (m *Manager) bindAlmacen(id string) (src, dst string) {
 // de su overlay en el almacén. Se va con él, y nadie más lo ve.
 func (m *Manager) montarAlmacenEnVMM(id string, pid int) error {
 	src, _ := m.bindAlmacen(id)
-	if src == "" || !montajesPropios() {
+	if src == "" {
 		return nil
 	}
-	if err := montarEnVMM(pid, m.jailRoot(id), src, 0); err != nil {
+	if err := meterAlmacen(pid, m.jailRoot(id), src, 0); err != nil {
+		// Que falte el VMM no dice nada del kernel; que no deje montar, sí, y
+		// entonces fallarían todos los que vinieran detrás.
+		for _, e := range []error{syscall.ENOSYS, syscall.EPERM, syscall.EACCES, syscall.EINVAL, syscall.EOPNOTSUPP} {
+			if errors.Is(err, e) {
+				if !m.sinMontajes.Swap(true) {
+					log.Printf("warning: can't mount into a running VMM (%v); from now on overlays enter the jails through the host's mount table", err)
+				}
+				err = fmt.Errorf("%w (%w)", err, errSinMontajes)
+				break
+			}
+		}
 		return fmt.Errorf("mounting the overlay of %s from the copy-on-write store into its jail: %w", shortID(id), err)
 	}
 	return nil
 }
+
+// meterAlmacen, variable para que un test la haga fallar.
+var meterAlmacen = montarEnVMM
+
+// montaEnVMM dice si el almacén entra en la jaula con el VMM ya lanzado.
+func (m *Manager) montaEnVMM() bool { return !m.sinMontajes.Load() && montajesPropios() }
 
 // montajesPropios dice si este kernel sabe montar en el espacio de otro proceso
 // (Linux 5.12). Es una variable por los tests.

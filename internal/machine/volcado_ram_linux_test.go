@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/juan52878911/kindling/internal/events"
 	"github.com/juan52878911/kindling/pkg/api"
 )
 
@@ -68,17 +70,10 @@ func TestTopeVolcadoRAM(t *testing.T) {
 		t.Errorf("3 MiB escritos: %d %v", n>>20, ok)
 	}
 	// La que el invitado devolvió se volcaría a ceros: tiene que caber también.
-	antes := availableMiB
-	defer func() { availableMiB = antes }()
 	medio := fmt.Sprintf("%x-%x rw-p 00000000 fe:01 77 /x/mem.file\n", 0x7f0000000000, 0x7f0000000000+156<<20)
 	poner(3, medio)
-	availableMiB = func() int { return 1024 }
 	if n, ok := topeVolcadoRAM(mc); !ok || n != 111<<20 {
 		t.Errorf("3 MiB escritos y 100 devueltos: %d %v", n>>20, ok)
-	}
-	availableMiB = func() int { return 200 }
-	if _, ok := topeVolcadoRAM(mc); ok {
-		t.Error("sin sitio en el host para lo devuelto")
 	}
 	poner(41, mapa)
 	if _, ok := topeVolcadoRAM(mc); ok {
@@ -87,8 +82,43 @@ func TestTopeVolcadoRAM(t *testing.T) {
 	// La RAM que el globo devolvió no está en el mapeo del fichero, y el
 	// diferencial la lleva entera, como ceros.
 	poner(3, "")
-	if _, ok := topeVolcadoRAM(mc); ok {
-		t.Error("sin contar la memoria que ya no es del fichero")
+	if n, ok := topeVolcadoRAM(mc); !ok || n != 267<<20 {
+		t.Errorf("sin contar la memoria que ya no es del fichero: %d %v", n>>20, ok)
+	}
+}
+
+// Muchos freezes a la vez no se reparten el mismo hueco de RAM: los que no caben
+// vuelcan a disco.
+func TestRAMDeVolcadosALaVez(t *testing.T) {
+	t.Setenv("KLING_MIN_FREE_MIB", "200")
+	antes := availableMiB
+	availableMiB = func() int { return 200 + 2*5*40 + 39 } // caben cinco de 40
+	defer func() { availableMiB = antes }()
+	var r ramVolcados
+	c := make(chan func(), 50)
+	for range 50 {
+		go func() { c <- r.apartar(40 << 20) }()
+	}
+	var sueltan []func()
+	for range 50 {
+		if s := <-c; s != nil {
+			sueltan = append(sueltan, s)
+		}
+	}
+	if len(sueltan) != 5 {
+		t.Fatalf("caben %d, quería 5", len(sueltan))
+	}
+	sueltan[0]()
+	sueltan[0]() // repetido, no cuenta dos veces
+	if s := r.apartar(40 << 20); s == nil {
+		t.Error("al acabar uno no entra otro")
+	}
+	if r.apartar(40<<20) != nil {
+		t.Error("entró uno de más")
+	}
+	availableMiB = func() int { return 0 }
+	if new(ramVolcados).apartar(1) != nil {
+		t.Error("sin saber cuánta RAM hay")
 	}
 }
 
@@ -236,7 +266,9 @@ func TestMontarVolcadoRAM(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("necesita root")
 	}
-	jaula := filepath.Join(t.TempDir(), "jaula")
+	m := newTestManager(t)
+	m.jailerJailed = true
+	jaula := m.jailRoot("id1")
 	if err := os.MkdirAll(filepath.Join(jaula, "vieja"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -301,4 +333,55 @@ func TestMontarVolcadoRAM(t *testing.T) {
 		t.Fatal(err)
 	}
 	v.cerrar(true, jaula)
+
+	// Un daemon que muere a medias no los cierra: lo hace quien lo readopta.
+	for range 2 {
+		if v, err = montarVolcadoRAM(cmd.Process.Pid, jaula, 0, 0, 1<<20); err != nil {
+			t.Fatal(err)
+		}
+		pide("escribe")
+		v.dir.Close()
+	}
+	m.retirarVolcadoRAM("id1", cmd.Process.Pid)
+	if l := pide("mira"); l != "0 <nil>\n" {
+		t.Errorf("tras readoptarlo, el VMM ve %s", l)
+	}
+	if b, _ := os.ReadFile(filepath.Join("/proc", strconv.Itoa(cmd.Process.Pid), "mountinfo")); bytes.Contains(b, []byte(" "+dirVolcadoRAM+" ")) {
+		t.Error("el tmpfs sigue montado")
+	}
+}
+
+// Con el disco lleno, la marca de «volcado en curso» falla antes de la pausa: el
+// invitado no se entera, y su próximo freeze sigue siendo diferencial.
+func TestFreezeSinPoderMarcarNoTocaElInvitado(t *testing.T) {
+	t.Setenv("KLING_MIN_FREE_DISK_MIB", "0")
+	m := newTestManager(t)
+	m.bus = events.New()
+	id := newID()
+	dir := m.dir(id)
+	// Un directorio con algo dentro no se puede pisar con un rename.
+	if err := os.MkdirAll(filepath.Join(dir, marcaEnCurso, "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, marcaOK), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Join(m.root, "dorado.mem")
+	escribirPaginas(t, base, paginaDe('A'), paginaDe('B'))
+	falso := nuevoFcFalso(t)
+	mc := m.addForTest(id)
+	m.mu.Lock()
+	mc.DiffBase, mc.MemMiB = base, 1
+	m.socket[id] = falso.Sock
+	m.mu.Unlock()
+	huecosProbados.Store(filepath.Dir(dir), true)
+	if _, err := m.Freeze(context.Background(), id); err == nil {
+		t.Fatal("se congeló sin la marca")
+	}
+	if n := len(falso.llamadasA(http.MethodPatch, "/vm")) + len(falso.llamadasA(http.MethodPut, "/snapshot/create")); n != 0 {
+		t.Errorf("%d peticiones al VMM", n)
+	}
+	if v := vivaDe(t, m, id); v.DiffBase != base || v.State != api.StateRunning {
+		t.Errorf("quedó %s con base %q", v.State, v.DiffBase)
+	}
 }

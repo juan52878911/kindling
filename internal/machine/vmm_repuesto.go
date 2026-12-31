@@ -45,6 +45,10 @@ const (
 
 	repuestosMax = 16
 
+	// repuestoMiB es lo que se le pide al host por encima de su suelo de memoria
+	// libre para lanzar uno: ocupa ~2 MiB, y otros tantos al arrancar.
+	repuestoMiB = 4
+
 	// consolaRepuesto es la consola de un repuesto hasta que se estrena: la de
 	// la máquina sigue siendo la de su última ejecución.
 	consolaRepuesto = "firecracker-repuesto.log"
@@ -100,6 +104,9 @@ func (m *Manager) prepararRepuesto(id string) {
 		return
 	}
 	n := knet.Plan(mc.NetIndex, id)
+	if availableMiB() < minFreeMiB()+repuestoMiB {
+		return // lo que hace falta es RAM
+	}
 	if !redConservada(m, n, id) || m.vmmVivoDe(id) > 0 || !m.sitioParaRepuesto() {
 		return
 	}
@@ -148,7 +155,7 @@ func (m *Manager) lanzarRepuesto(mc *api.Machine, n *knet.Net) (_ *vmmEspera, er
 		return nil, err
 	}
 	if src, _ := m.bindAlmacen(id); src != "" {
-		if !montajesPropios() {
+		if !m.montaEnVMM() {
 			return nil, errors.New("this kernel can't mount its disk into a VMM that is already running")
 		}
 		if v.almacen, err = os.Stat(src); err != nil {
@@ -164,7 +171,7 @@ func (m *Manager) lanzarRepuesto(mc *api.Machine, n *knet.Net) (_ *vmmEspera, er
 		defer cg.Close()
 	}
 	nada := func() error { return nil }
-	v.pid, v.sock, v.enCg, err = m.lanzarEnjaulado(id, n, cg, consolaRepuesto, func(int) error { return nil }, nada)
+	v.pid, v.sock, v.enCg, err = m.lanzarEnjaulado(id, n, cg, consolaRepuesto, false, nada)
 	if err != nil {
 		m.olvidarRepuesto(id, true)
 		_ = m.borrarJail(id)

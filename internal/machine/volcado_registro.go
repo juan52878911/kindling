@@ -205,7 +205,9 @@ func leerRegistro(f *os.File) (*cabeceraRegistro, io.Reader, error) {
 	}
 	const previa, cola = int64(len(magiaRegistro)) + 4, 4
 	b := make([]byte, previa)
-	if _, err := f.ReadAt(b, 0); err != nil || !bytes.Equal(b[:len(magiaRegistro)], magiaRegistro[:]) {
+	if _, err := f.ReadAt(b, 0); err != nil && !errors.Is(err, io.EOF) {
+		return nil, nil, err // no se sabe qué hay
+	} else if err != nil || !bytes.Equal(b[:len(magiaRegistro)], magiaRegistro[:]) {
 		return nil, nil, errRegistroCortado
 	}
 	n := int64(binary.LittleEndian.Uint32(b[len(magiaRegistro):]))
@@ -251,17 +253,18 @@ func leerRegistro(f *os.File) (*cabeceraRegistro, io.Reader, error) {
 }
 
 // registroValido dice si dir tiene un registro entero, que el siguiente thaw
-// pasará a su sitio.
-func registroValido(dir string) bool {
-	if !existe(filepath.Join(dir, registroVolcado)) {
-		return false
-	}
+// pasará a su sitio. Con error no se sabe (no se pudo leer, o es de un kling más
+// nuevo): puede ser la única copia de esa memoria.
+func registroValido(dir string) (bool, error) {
 	f, _, _, err := abrirRegistro(dir)
-	if err != nil {
-		return false
+	switch {
+	case errors.Is(err, os.ErrNotExist), errors.Is(err, errRegistroCortado):
+		return false, nil
+	case err != nil:
+		return false, err
 	}
 	f.Close()
-	return true
+	return true, nil
 }
 
 // aplicarRegistro pasa el registro de la máquina id a snap.file, su diferencial y

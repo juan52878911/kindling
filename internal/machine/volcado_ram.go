@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"unsafe"
 
@@ -58,8 +59,33 @@ const (
 
 // volcadoRAM es el tmpfs de un volcado, montado ya en la jaula del VMM.
 type volcadoRAM struct {
-	dir *os.File
-	pid int
+	dir    *os.File
+	pid    int
+	soltar func() // devuelve lo apartado en ramVolcados
+}
+
+// ramVolcados cuenta la RAM que pueden llegar a ocupar los volcados en curso.
+// Lo que dice el kernel va por detrás: un tmpfs recién montado aún no ocupa nada,
+// y varios freezes a la vez verían todos el mismo hueco.
+type ramVolcados struct {
+	mu      sync.Mutex
+	enVuelo int64
+}
+
+// apartar reserva tope bytes, o da nil si no caben por encima del suelo de
+// memoria libre del host. Se pide el doble: los datos pasan luego por la caché.
+func (r *ramVolcados) apartar(tope int64) (soltar func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if int64(availableMiB()-minFreeMiB())<<20 < 2*(r.enVuelo+tope) {
+		return nil
+	}
+	r.enVuelo += tope
+	return sync.OnceFunc(func() {
+		r.mu.Lock()
+		r.enVuelo -= tope
+		r.mu.Unlock()
+	})
 }
 
 // abrirVolcadoRAM monta en el VMM de mc un tmpfs para su próximo volcado
@@ -69,11 +95,17 @@ func (m *Manager) abrirVolcadoRAM(mc *api.Machine) *volcadoRAM {
 	if !ok {
 		return nil
 	}
+	soltar := m.ramVolcados.apartar(tope)
+	if soltar == nil {
+		return nil
+	}
 	v, err := montarVolcadoRAM(mc.PID, m.jailRoot(mc.ID), m.uidJail(), m.gidJail(), tope)
 	if err != nil {
+		soltar()
 		log.Printf("warning: freeze %s: dumping straight to disk: %v", mc.Name, err)
 		return nil
 	}
+	v.soltar = soltar
 	return v
 }
 
@@ -104,11 +136,8 @@ func topeVolcadoRAM(mc *api.Machine) (int64, bool) {
 	ram := memoriaCgroup(mc)
 	techo := int64(ram+margenMemoriaVMM(ram)) << 20
 	cabe := anon+volcadoRAMHolgura <= volcadoRAMMax && anon+tope+32<<20 <= techo
-	if cabe && tope > volcadoRAMMax {
-		// Casi nunca se llena, pero si se llena tiene que caber en el host.
-		cabe = devuelta <= volcadoRAMDevueltaMax && int64(availableMiB())<<20 >= 2*tope
-	}
-	return tope, cabe
+	// Si cabe en el host lo dice ramVolcados.
+	return tope, cabe && devuelta <= volcadoRAMDevueltaMax
 }
 
 // memoriaAnonima es la memoria privada del proceso pid, en RAM y en swap.
@@ -281,6 +310,9 @@ func copiarDelVMM(ctx context.Context, in *os.File, dst string, uid, gid int) er
 // cerrar devuelve la RAM del volcado. Si el VMM va a seguir, desmontar quita
 // además el tmpfs de su jaula; si no, se va con él.
 func (v *volcadoRAM) cerrar(desmontar bool, jaula string) {
+	if v.soltar != nil {
+		defer v.soltar()
+	}
 	defer v.dir.Close()
 	for _, n := range []string{"snap.file", memDiff} {
 		_ = jUnlinkat(int(v.dir.Fd()), n, false)
@@ -288,7 +320,13 @@ func (v *volcadoRAM) cerrar(desmontar bool, jaula string) {
 	if !desmontar {
 		return
 	}
-	if err := enMontajesDelVMM(v.pid, jaula, func() error {
+	if err := desmontarVolcadoRAM(v.pid, jaula); err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Printf("warning: pid %d: couldn't unmount the tmpfs of its last dump: %v", v.pid, err)
+	}
+}
+
+func desmontarVolcadoRAM(pid int, jaula string) error {
+	return enMontajesDelVMM(pid, jaula, func() error {
 		p, err := syscall.BytePtrFromString(dirVolcadoRAM)
 		if err != nil {
 			return err
@@ -298,7 +336,23 @@ func (v *volcadoRAM) cerrar(desmontar bool, jaula string) {
 			return e
 		}
 		return nil
-	}); err != nil && !errors.Is(err, os.ErrNotExist) {
-		log.Printf("warning: pid %d: couldn't unmount the tmpfs of its last dump: %v", v.pid, err)
+	})
+}
+
+// retirarVolcadoRAM quita de un VMM readoptado los tmpfs que dejara un daemon
+// muerto a mitad de un freeze: contarían en su cgroup hasta que se apague.
+func (m *Manager) retirarVolcadoRAM(id string, pid int) {
+	if !m.jailerJailed {
+		return
+	}
+	b, err := os.ReadFile(filepath.Join(procRaiz, strconv.Itoa(pid), "mountinfo"))
+	if err != nil {
+		return
+	}
+	for n := strings.Count(string(b), " "+dirVolcadoRAM+" "); n > 0; n-- {
+		if err := desmontarVolcadoRAM(pid, m.jailRoot(id)); err != nil {
+			log.Printf("warning: %s: couldn't unmount the tmpfs of an interrupted freeze: %v", shortID(id), err)
+			return
+		}
 	}
 }
