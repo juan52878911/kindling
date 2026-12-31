@@ -416,20 +416,28 @@ func TestThawNoReadoptaElRepuesto(t *testing.T) {
 	}
 }
 
-// Con un repuesto se carga en pausa mientras se retira el sello, y el invitado
-// no corre hasta que el sello está retirado y las barreras del host, puestas. Si
+// Con un repuesto, o con el disco lento, se carga en pausa mientras se retira el
+// sello, sin retener la puerta de arranque, y el invitado no corre hasta que el sello está retirado y las barreras del host, puestas. Si
 // algo falla antes, no corre nunca y el volcado sigue valiendo.
-func TestThawConRepuestoNoCorreAntesDeTiempo(t *testing.T) {
+func TestThawEnPausaNoCorreAntesDeTiempo(t *testing.T) {
+	t.Run("con repuesto", func(t *testing.T) { thawEnPausa(t, true) })
+	t.Run("disco lento", func(t *testing.T) { thawEnPausa(t, false) })
+}
+
+func thawEnPausa(t *testing.T, repuesto bool) {
 	sinDisco, sinBarreras := errors.New("sin disco"), errors.New("sin barreras")
 	for _, c := range []struct {
 		nombre              string
 		sello, barreras     error
 		falla               string // ruta de la API que da un 400
 		reanuda, seConserva bool
+		seVa, sinSchema     bool // quien lo pidió se va esperando al disco; sello de v0.8-v0.20
 	}{
 		{nombre: "bien", reanuda: true},
 		{nombre: "el sello no se retira", sello: sinDisco, seConserva: true},
 		{nombre: "sin barreras", barreras: sinBarreras, seConserva: true},
+		{nombre: "se va", seVa: true, seConserva: true},
+		{nombre: "se va, sello sin schema", seVa: true, sinSchema: true, seConserva: true},
 		{nombre: "no carga", falla: "PUT /snapshot/load", seConserva: true},
 		{nombre: "no reanuda", falla: "PATCH /vm", reanuda: true, seConserva: true},
 	} {
@@ -444,13 +452,28 @@ func TestThawConRepuestoNoCorreAntesDeTiempo(t *testing.T) {
 			viejo, cargado := renombrarMarca, make(chan struct{})
 			t.Cleanup(func() { renombrarMarca = viejo })
 
-			id, _, _ := b.conRepuesto(t, 1)
+			b.m.launchGate = make(chan struct{}, 1)
+			usarDirSinCorrer(t)
+			id, _ := b.congelada(t, 1)
+			if repuesto {
+				b.m.prepararRepuesto(id)
+			}
+			t.Cleanup(func() {
+				for _, pid := range b.m.liveVMs() {
+					_ = syscall.Kill(pid, syscall.SIGKILL)
+				}
+			})
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
 			dir := b.m.dir(id)
 			img := filepath.Join(b.m.root, "images")
 			if err := errors.Join(os.MkdirAll(img, 0o755), os.WriteFile(filepath.Join(img, "x.ext4"), nil, 0o644)); err != nil {
 				t.Fatal(err)
 			}
 			volcadoSellado(t, dir)
+			if c.sinSchema {
+				quitarSchema(t, dir)
+			}
 			b.m.mu.Lock()
 			b.m.byID[id].Image, b.m.byID[id].VCPUs, b.m.byID[id].MemMiB = "x", 1, 1
 			b.m.mu.Unlock()
@@ -460,6 +483,12 @@ func TestThawConRepuestoNoCorreAntesDeTiempo(t *testing.T) {
 				if filepath.Base(a) == marcaEnCurso {
 					<-cargado // un fsync lento: la carga no lo espera
 					time.Sleep(20 * time.Millisecond)
+					if len(b.m.launchGate) != 0 && c.falla != "PUT /snapshot/load" {
+						t.Error("retiene la puerta de arranque mientras espera al disco")
+					}
+					if c.seVa {
+						cancel()
+					}
 					if c.sello != nil {
 						return c.sello
 					}
@@ -477,10 +506,11 @@ func TestThawConRepuestoNoCorreAntesDeTiempo(t *testing.T) {
 					if sellado() {
 						t.Error("el invitado corre con el volcado sellado")
 					}
+					if marcas, _ := os.ReadDir(dirSinCorrer); len(marcas) != 0 {
+						t.Error("el invitado corre y la marca dice que no")
+					}
 				}
 			})
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
 			_, err := b.m.Thaw(ctx, id)
 			una.Do(func() { close(cargado) })
 			if !c.reanuda && err == nil {
@@ -500,6 +530,9 @@ func TestThawConRepuestoNoCorreAntesDeTiempo(t *testing.T) {
 			}
 			if c.seConserva && !sellado() {
 				t.Error("el invitado no corrió y el volcado se dio por perdido")
+			}
+			if marcas, _ := os.ReadDir(dirSinCorrer); len(marcas) != 0 {
+				t.Errorf("quedan marcas: %v", marcas)
 			}
 		})
 	}

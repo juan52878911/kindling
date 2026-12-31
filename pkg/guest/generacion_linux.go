@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 )
 
@@ -63,15 +64,21 @@ func dirPropioEnRAM(ram string) error {
 // enlazarDir deja d como un enlace a ram. Un enlace y no un montaje: el
 // entrypoint de una imagen puede vaciar /run, y un punto de montaje no se deja
 // borrar. Si se lleva el enlace, el siguiente resync lo repone. Del directorio
-// que dejara un agente anterior quita su fichero; con algo más dentro, no lo
-// toca.
+// que dejara un agente anterior quita su fichero y los temporales que dejó a
+// medias (un disco lleno); con algo más dentro, no lo toca.
 func enlazarDir(d, ram, fichero string) error {
 	if a, err := os.Readlink(d); err == nil && a == ram {
 		return nil
 	}
 	if fd, err := syscall.Open(d, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0); err == nil {
-		_ = syscall.Unlinkat(fd, fichero)
-		syscall.Close(fd)
+		viejo := os.NewFile(uintptr(fd), d)
+		nombres, _ := viejo.Readdirnames(-1)
+		for _, n := range nombres {
+			if n == fichero || strings.HasPrefix(n, fichero+".") && strings.HasSuffix(n, ".tmp") {
+				_ = syscall.Unlinkat(fd, n)
+			}
+		}
+		viejo.Close()
 	}
 	if err := os.Remove(d); err != nil && !os.IsNotExist(err) {
 		return err

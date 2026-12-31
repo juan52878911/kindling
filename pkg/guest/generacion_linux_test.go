@@ -1,6 +1,7 @@
 package guest
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -33,8 +34,10 @@ func TestGeneracionEnRAMSinMontaje(t *testing.T) {
 	if err := os.Mkdir(d, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(publico, []byte("7\n"), 0o644); err != nil {
-		t.Fatal(err)
+	for _, p := range []string{publico, tmpGeneracion(publico, 7), tmpGeneracion(publico, 8)} {
+		if err := os.WriteFile(p, []byte("7\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for n := uint64(1); n <= 3; n++ {
 		p := generacionEnRAM(publico, ram)
@@ -98,6 +101,9 @@ func TestGeneracionNoSigueLoPlantadoEnRun(t *testing.T) {
 	}
 	// Sin RAM se escribe en el disco, y tampoco ahí se sigue el enlace.
 	enRAM = func(string) bool { return false }
+	if err := errors.Join(os.Remove(d), os.Mkdir(d, 0o777), os.Symlink(victima, tmpGeneracion(publico, 5))); err != nil {
+		t.Fatal(err)
+	}
 	if err := writeGenerationSi(generacionEnRAM(publico, ram), 5, siempre); err != nil {
 		t.Error(err)
 	}

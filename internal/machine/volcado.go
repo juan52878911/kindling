@@ -139,9 +139,7 @@ func volcadoEnCurso(dir string) error {
 // volcado en curso (volcadoEnCurso), que lo invalida igual que uno a medias
 // hasta que el siguiente Freeze lo selle o un Stop lo borre. Es durable: la
 // marca llega al disco antes de que el invitado vacíe el suyo.
-//
-// Variable para los tests.
-var retirarSello = volcadoEnCurso
+func retirarSello(dir string) error { return volcadoEnCurso(dir) }
 
 // invalidarVolcado retira el sello, y el registro, del volcado de dir antes de reanudar a un
 // invitado que quedó en pausa: en cuanto corra, esa memoria ya no es la de su
@@ -168,6 +166,12 @@ func selladoOEnDuda(dir string, congelada *time.Time) bool {
 	}
 	if _, err := os.Lstat(filepath.Join(dir, marcaOK)); !errors.Is(err, os.ErrNotExist) {
 		return true
+	}
+	// Dudar solo de un registro que existe: con otro fallo (sin descriptores
+	// libres, por ejemplo), una máquina en pausa sin sello contaba como sellada
+	// y perdía su RAM.
+	if _, err := os.Lstat(filepath.Join(dir, registroVolcado)); errors.Is(err, os.ErrNotExist) {
+		return false
 	}
 	hay, err := registroValido(dir)
 	return hay || err != nil
@@ -382,6 +386,9 @@ func volcadoValido(dir string, congelada *time.Time) error {
 	}
 	if errors.Is(err, os.ErrNotExist) {
 		if _, err := os.Stat(filepath.Join(dir, marcaEnCurso)); err == nil {
+			if hay, err := selloSinCorrer(dir); hay || err != nil {
+				return fmt.Errorf("a thaw that never ran its guest retired its seal, and it isn't back yet: %w", errors.Join(errSelloPorDevolver, err))
+			}
 			return fmt.Errorf("%w: the freeze was interrupted before it finished writing", errVolcadoIncompleto)
 		}
 		if congelada != nil && congelada.After(selloDesde) {

@@ -199,28 +199,3 @@ func (m *Manager) entrarPuertaCediendo(ctx context.Context) (func(), error) {
 		soltar()
 	}
 }
-
-// graciaDisco es lo que un thaw espera al disco sin ceder su turno: un fsync
-// normal tarda menos, y ceder manda al final de la cola.
-const graciaDisco = 15 * time.Millisecond
-
-// esperarSinTurno espera a hecho (un fsync) sin retener la puerta más de
-// graciaDisco: con el disco lento, los pocos que caben en ella hacían esperar a
-// todos los demás, y sus fsync iban de dos en dos en vez de juntos. Devuelve
-// cómo soltar el turno que queda; con error, no queda ninguno.
-func (m *Manager) esperarSinTurno(ctx context.Context, soltar func(), hecho <-chan struct{}) (func(), error) {
-	t := time.NewTimer(graciaDisco)
-	defer t.Stop()
-	select {
-	case <-hecho:
-		return soltar, nil
-	case <-t.C:
-	}
-	soltar()
-	<-hecho
-	otro, err := m.enterRestore(ctx)
-	if err != nil {
-		return soltar, err
-	}
-	return otro, nil
-}

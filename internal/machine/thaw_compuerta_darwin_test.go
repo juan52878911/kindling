@@ -4,7 +4,6 @@ package machine
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -52,65 +51,6 @@ func TestThawSueltaLaCompuertaAntesDelResync(t *testing.T) {
 	if !libre {
 		t.Fatal("el thaw retuvo la compuerta de lanzamiento durante el resync")
 	}
-}
-
-// Con el disco lento, el thaw no retiene la compuerta mientras espera a que el
-// sello quede retirado, y la vuelve a pedir para cargar: si quien lo pidió se
-// cansa de esperarla, el volcado recupera su sello y no queda ningún hueco
-// cogido.
-func TestThawNoRetieneLaCompuertaEsperandoAlDisco(t *testing.T) {
-	t.Cleanup(func() { retirarSello = volcadoEnCurso })
-	thaw := func(t *testing.T, ocupar bool, plazo time.Duration) (*Manager, string, error) {
-		m, _ := managerVZ(t)
-		m.launchGate = make(chan struct{}, 1)
-		retirarSello = func(dir string) error {
-			select {
-			case m.launchGate <- struct{}{}:
-				if !ocupar {
-					<-m.launchGate
-				}
-			case <-time.After(5 * time.Second):
-				t.Error("el thaw retuvo la compuerta mientras esperaba al disco")
-			}
-			return volcadoEnCurso(dir)
-		}
-		id := "c0e7a00000000003"
-		dir := m.dir(id)
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		volcadoSellado(t, dir)
-		m.byID[id] = &api.Machine{ID: id, Name: "vz-disco", State: api.StateWarm, Egress: "none",
-			IP: knet.GuestIP, CreatedAt: time.Now()}
-		ctx, cancel := context.WithTimeout(context.Background(), plazo)
-		defer cancel()
-		out, err := m.Thaw(ctx, id)
-		if out != nil {
-			matarVMM(out.PID)
-		}
-		return m, dir, err
-	}
-	t.Run("la recupera", func(t *testing.T) {
-		m, _, err := thaw(t, false, 20*time.Second)
-		if err != nil {
-			t.Fatalf("thaw: %v", err)
-		}
-		if n := len(m.launchGate); n != 0 {
-			t.Errorf("quedan %d huecos cogidos", n)
-		}
-	})
-	t.Run("no la recupera", func(t *testing.T) {
-		m, dir, err := thaw(t, true, 2*time.Second)
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("thaw sin turno: %v", err)
-		}
-		if err := volcadoValido(dir, nil); err != nil {
-			t.Errorf("el volcado de una máquina que no llegó a correr no vale: %v", err)
-		}
-		if n := len(m.launchGate); n != 1 {
-			t.Errorf("huecos cogidos: %d, quería solo el del test", n)
-		}
-	})
 }
 
 // Medición de P3: cuánto retiene un thaw la compuerta de lanzamiento con un

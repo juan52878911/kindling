@@ -4320,6 +4320,9 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 	if m.JailerBlocked != "" {
 		return nil, errors.New(m.JailerBlocked)
 	}
+	// El sello que un thaw cortado no llegó a devolver (thaw_sin_correr.go). Si
+	// no se puede, lo dice volcadoValido.
+	_, _ = devolverSinCorrer(dir)
 	// Un freeze que un corte dejó en su registro (volcado_registro.go).
 	if _, err := m.aplicarRegistro(ctx, mc.ID); err != nil {
 		return nil, fmt.Errorf("machine %q can't be thawed: %w", mc.Name, err)
@@ -4469,7 +4472,7 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 	// Se suelta en cuanto la memoria está cargada (P3): lo pesado es el
 	// LoadSnapshot; el resync y las credenciales esperan al invitado, y
 	// reteniéndola una tanda de invitados lentos dejaba el host en ~1 thaw/s.
-	defer func() { release() }()
+	defer release()
 	crono.marca(&crono.p.WaitMS)
 
 	_ = os.Remove(sock)
@@ -4535,6 +4538,8 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 			_ = esperarSello()
 			if rerr := restaurarSello(dir); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
 				log.Printf("warning: thaw: %s: couldn't restore the seal of its memory dump: %v", mc.Name, rerr)
+			} else {
+				_ = quitarSinCorrer(dir)
 			}
 		}
 		if pid > 0 {
@@ -4569,7 +4574,7 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 	var errSello error
 	go func() {
 		defer close(selloRetirado)
-		errSello = retirarSello(dir)
+		errSello = retirarSelloSinCorrer(dir)
 	}()
 	esperarSello = func() error { <-selloRetirado; return errSello }
 	if m.jailerJailed {
@@ -4647,12 +4652,19 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 		}
 		return nil
 	}
-	// Con un repuesto no hay arranque del VMM que tape el fsync del sello: se
-	// carga en pausa a la vez, y se espera antes de reanudar.
-	if !conRepuesto {
-		if release, err = m.esperarSinTurno(ctx, release, selloRetirado); err != nil {
-			return abortar(err)
+	// Si el sello aún no está retirado (el disco va lento, o un repuesto se
+	// ahorró el arranque que tapaba su fsync), se carga en pausa y se espera
+	// después, ya sin el turno de la puerta: los pocos que caben en ella hacían
+	// esperar a todos los demás.
+	enPausa := false
+	if cargaEnPausa {
+		select {
+		case <-selloRetirado:
+		default:
+			enPausa = true
 		}
+	}
+	if !enPausa {
 		if err := antesDeCorrer(); err != nil {
 			return abortar(err)
 		}
@@ -4673,19 +4685,41 @@ func (m *Manager) thaw(ctx context.Context, ref string) (*api.Machine, error) {
 	if err != nil {
 		return abortar(err)
 	}
-	pudoCorrer = !conRepuesto
+	// dejarCorrer va justo antes de pedir al VMM que el invitado corra. Lo que
+	// se le pide después no lleva el plazo de quien pidió el thaw: cortarlo a
+	// medias dejaba sin saber si corrió, y la memoria del freeze se perdía.
+	ctxCorrer := ctx
+	dejarCorrer := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := quitarSinCorrer(dir); err != nil {
+			return fmt.Errorf("machine %q can't be thawed: %w", mc.Name, err)
+		}
+		pudoCorrer, ctxCorrer = true, context.WithoutCancel(ctx)
+		return nil
+	}
+	if !enPausa {
+		if err := dejarCorrer(); err != nil {
+			return abortar(err)
+		}
+	}
 	start := time.Now()
 	// Con seguimiento: el siguiente freeze vuelca solo lo escrito desde ahora y
 	// lo funde con el diff que ya hay, o arma con ello el volcado completo.
 	seguir := base != "" || congelarEnDiff()
-	err = c.ConPlazo(plazoVolcado(max(mc.MemMiB, mc.MemMaxMiB))).LoadSnapshotRepoint(ctx, snapPath, memPath, !conRepuesto, seguir, rp)
-	if err == nil && conRepuesto {
+	err = c.ConPlazo(plazoVolcado(max(mc.MemMiB, mc.MemMaxMiB))).LoadSnapshotRepoint(ctxCorrer, snapPath, memPath, !enPausa, seguir, rp)
+	if err == nil && enPausa {
+		crono.marca(&crono.p.LoadMS)
 		release()
 		if err := antesDeCorrer(); err != nil {
 			return abortar(err)
 		}
-		pudoCorrer = true
-		err = c.Resume(ctx)
+		crono.marca(&crono.p.WaitMS)
+		if err := dejarCorrer(); err != nil {
+			return abortar(err)
+		}
+		err = c.Resume(ctxCorrer)
 	}
 	if err != nil {
 		// Un 507 de kling-hv (sin cupo de VMs) es falta de capacidad.
