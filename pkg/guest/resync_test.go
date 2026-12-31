@@ -245,6 +245,15 @@ func fifoGeneracion(t *testing.T) {
 	if err := syscall.Mkfifo(tmpGeneracion(generationFile, 1), 0o644); err != nil {
 		t.Skipf("sin mkfifo: %v", err)
 	}
+	abrirTuberiaGeneracion(t)
+}
+
+// abrirTuberiaGeneracion hace que el agente abra la tubería que dejó el test en
+// el temporal, en vez de quitarla y crear un fichero.
+func abrirTuberiaGeneracion(t *testing.T) {
+	viejo := crearTmpGeneracion
+	crearTmpGeneracion = func(p string) (*os.File, error) { return os.OpenFile(p, os.O_WRONLY, 0) }
+	t.Cleanup(func() { crearTmpGeneracion = viejo })
 }
 
 // La respuesta no espera a lo lento: con la escritura de la generación
