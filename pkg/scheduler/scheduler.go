@@ -959,8 +959,11 @@ func (g *Scheduler) rebind(sid string, e *entry) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if rt, ok := g.routes[sid]; ok {
-		rt.machineID, rt.ip, rt.fwd, rt.proxy = e.machineID, e.ip, e.fwd, e.proxy
-		rt.lastUse = time.Now()
+		// Una copia: quien ya tiene la ruta la lee sin candado mientras sirve.
+		nueva := *rt
+		nueva.machineID, nueva.ip, nueva.fwd, nueva.proxy = e.machineID, e.ip, e.fwd, e.proxy
+		nueva.lastUse = time.Now()
+		g.routes[sid] = &nueva
 	}
 }
 
