@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -222,5 +223,93 @@ func TestAlmacenSinSitioNoEspeja(t *testing.T) {
 	}
 	if _, err := os.Lstat(a.dirInstancia("copia")); !os.IsNotExist(err) {
 		t.Error("dejó el directorio de la copia")
+	}
+}
+
+// ctxQueMira apunta si, mientras se escribe, el candado del almacén está libre.
+type ctxQueMira struct {
+	context.Context
+	a     *almacenCoW
+	libre bool
+}
+
+func (c *ctxQueMira) Err() error {
+	if c.a.mu.TryLock() {
+		c.libre = true
+		c.a.mu.Unlock()
+	}
+	return c.Context.Err()
+}
+
+// Escribir la memoria de una copia no para a las demás operaciones del almacén.
+func TestEscribirMemoriaSinElCandadoDelAlmacen(t *testing.T) {
+	root := t.TempDir()
+	if !sabeDeHuecos(t, root) {
+		t.Skip("este sistema de ficheros no distingue huecos")
+	}
+	a := nuevoAlmacenFalso(t, root, &almacenFalso{})
+	src := escribirMemoriaDorada(t, root, "dorado", paginaDe('A'), paginaDe('B'))
+	diff := filepath.Join(root, "diff")
+	escribirPaginas(t, diff, nil, paginaDe('1'))
+
+	c := &ctxQueMira{Context: context.Background(), a: a}
+	ruta, err := a.memoriaInstancia(c, "dorado", src, diff, "copia", 0, nil)
+	if err != nil || !c.libre {
+		t.Errorf("memoriaInstancia: candado libre %v, %v", c.libre, err)
+	}
+	c.libre = false
+	if err := os.Chmod(ruta, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(diff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	pag := int64(len(paginaDe('1')))
+	if err := a.actualizarMemoria(c, "copia", f, []tramo{{pag, 2 * pag}}); err != nil || !c.libre {
+		t.Errorf("actualizarMemoria: candado libre %v, %v", c.libre, err)
+	}
+	if a.escribiendo != 0 {
+		t.Errorf("quedan %d bytes apartados", a.escribiendo)
+	}
+}
+
+// Varias escrituras a la vez no cuentan con el mismo sitio libre, y una que
+// falla devuelve el suyo.
+func TestSinCandadoApartaElSitio(t *testing.T) {
+	const mib = 1 << 20
+	a := nuevoAlmacenFalso(t, t.TempDir(), &almacenFalso{})
+	a.libreAlmacen = func(string) (int64, int64, error) { return 1 << 40, libreMinimaAlmacen + 100*mib, nil }
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	dentro := make(chan struct{})
+	seguir, hecho := make(chan struct{}), make(chan error)
+	go func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		hecho <- a.sinCandado(60*mib, func() error { close(dentro); <-seguir; return syscall.EIO })
+	}()
+	if err := a.caben(60 * mib); err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Unlock()
+	<-dentro
+	a.mu.Lock()
+	var lleno *errAlmacenLleno
+	if err := a.caben(60 * mib); !errors.As(err, &lleno) {
+		t.Errorf("dos de 60 MiB en 100: %v", err)
+	}
+	if err := a.caben(40 * mib); err != nil {
+		t.Error(err)
+	}
+	a.mu.Unlock()
+	close(seguir)
+	if err := <-hecho; !errors.Is(err, syscall.EIO) {
+		t.Errorf("error perdido: %v", err)
+	}
+	a.mu.Lock()
+	if err := a.caben(100 * mib); err != nil {
+		t.Errorf("el fallo no devolvió su sitio: %v", err)
 	}
 }

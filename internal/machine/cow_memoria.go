@@ -101,8 +101,8 @@ func (a *almacenCoW) baseMemoria(ctx context.Context, snap, src string, t *tiemp
 		// curso, y copia este.
 	}
 	// La base entera, más lo que debe quedar para las instancias.
-	if _, libre, err := a.libreDentro(); err == nil && libre < allocatedBytes(src)+libreMinimaAlmacen {
-		return "", &errAlmacenLleno{libre: libre}
+	if err := a.caben(allocatedBytes(src)); err != nil {
+		return "", err
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
@@ -235,8 +235,9 @@ func (a *almacenCoW) memoriaInstancia(ctx context.Context, snap, src, diff, id s
 	}
 	// El diff se escribe entero sobre el clon: son los únicos bloques que el
 	// almacén asigna para esta copia, más lo que debe quedar para las demás.
-	if _, libre, err := a.libreDentro(); err == nil && libre < allocatedBytes(diff)+libreMinimaAlmacen {
-		return "", &errAlmacenLleno{libre: libre}
+	escribe := allocatedBytes(diff)
+	if err := a.caben(escribe); err != nil {
+		return "", err
 	}
 	base, err := a.baseMemoria(ctx, snap, src, t)
 	if err != nil {
@@ -285,7 +286,7 @@ func (a *almacenCoW) memoriaInstancia(ctx context.Context, snap, src, diff, id s
 		deshacer()
 		return "", err
 	}
-	if err := aplicarDiff(ctx, diff, ruta); err != nil {
+	if err := a.sinCandado(escribe, func() error { return aplicarDiff(ctx, diff, ruta) }); err != nil {
 		deshacer()
 		return "", fmt.Errorf("applying the diff onto the memory mirror: %w", err)
 	}
@@ -314,17 +315,19 @@ func (a *almacenCoW) actualizarMemoria(ctx context.Context, id string, diff *os.
 	if !a.montado {
 		return errors.New("the store is not mounted")
 	}
-	if _, libre, err := a.libreDentro(); err == nil && libre < tamTramos(ts)+libreMinimaAlmacen {
-		return &errAlmacenLleno{libre: libre}
+	if err := a.caben(tamTramos(ts)); err != nil {
+		return err
 	}
 	ruta := filepath.Join(a.dirInstancia(id), memFull)
-	if err := escribirTramos(ctx, diff, ruta, ts); err != nil {
-		return err
-	}
-	if err := vaciarHuecosDe(diff, ruta, ts); err != nil {
-		return err
-	}
-	return sincronizarPropio(ruta)
+	return a.sinCandado(tamTramos(ts), func() error {
+		if err := escribirTramos(ctx, diff, ruta, ts); err != nil {
+			return err
+		}
+		if err := vaciarHuecosDe(diff, ruta, ts); err != nil {
+			return err
+		}
+		return sincronizarPropio(ruta)
+	})
 }
 
 // borrarMemoriaInstancia quita la memoria de la copia id del almacén, y su
@@ -555,8 +558,8 @@ func (a *almacenCoW) prepararDiff(ctx context.Context, id string, memMiB, gib in
 	}
 	// Lo que ocupa un diff no se sabe hasta volcarlo: un cuarto de la RAM es
 	// más de lo medido y deja sitio para las demás.
-	if _, libre, err := a.libreDentro(); err == nil && libre < int64(memMiB)<<20/4+libreMinimaAlmacen {
-		return "", &errAlmacenLleno{libre: libre}
+	if err := a.caben(int64(memMiB) << 20 / 4); err != nil {
+		return "", err
 	}
 	d, nuevo, err := a.dirParaInstancia(id)
 	if err != nil {
