@@ -74,6 +74,7 @@ Binaries for every release are on the [Releases](https://github.com/juan52878911
 
 ### Changed
 
+- Exec output, image import and the credential proxy cost less: a short exec allocates about 85% less in the daemon and the client, layers are decompressed, hashed and written at the same time, and the proxy keeps up to 16 connections open to a provider instead of 8.
 - MCP and sandbox gateways do less work per request: proxied responses reuse their copy buffers, the sandbox ingress reads one sandbox instead of listing the host, counting a tenant's quota no longer lists every machine, and connections to linked MCP servers and sandbox ports are kept open under concurrency.
 - Freeze and thaw are faster on Linux (docs/optimizacion-extrema.md):
   - Thawing a copy of a golden is about 2.4× faster (63 → 26 ms on the lab). With the CoW store, freeze now prebuilds the memory the next thaw loads (#349).
